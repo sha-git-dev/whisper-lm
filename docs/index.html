@@ -13,6 +13,33 @@
       name="description"
       content="WhisperLM: 100% local push-to-talk dictation, automatic meeting recording, speaker separation, and instant AI summaries powered by your own GPU on Windows."
     />
+    <meta name="theme-color" content="#0b0b0d" />
+    <link rel="canonical" href="https://sharif-git-dev.github.io/whisper-lm/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="WhisperLM" />
+    <meta property="og:title" content="WhisperLM — Private voice dictation that runs on your PC" />
+    <meta property="og:description" content="Hold Ctrl + Win, talk, let go. Local Whisper + AI polish on your own GPU, meeting capture with speaker labels, and a dictionary that learns your words. Free for Windows." />
+    <meta property="og:url" content="https://sharif-git-dev.github.io/whisper-lm/" />
+    <meta property="og:image" content="https://sharif-git-dev.github.io/whisper-lm/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="WhisperLM — Private voice dictation that runs on your PC" />
+    <meta name="twitter:description" content="Local push-to-talk dictation, meeting capture and AI summaries on your own GPU. Free for Windows." />
+    <meta name="twitter:image" content="https://sharif-git-dev.github.io/whisper-lm/og.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "WhisperLM",
+        "operatingSystem": "Windows 10, Windows 11",
+        "applicationCategory": "ProductivityApplication",
+        "softwareVersion": "0.2.5",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "downloadUrl": "https://github.com/sharif-git-dev/whisper-lm/releases/latest",
+        "url": "https://sharif-git-dev.github.io/whisper-lm/"
+      }
+    </script>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -44,7 +71,9 @@
 
         <nav class="nav-links" aria-label="Main navigation">
           <a href="#features">Features</a>
+          <a href="#smarter">What's New</a>
           <a href="#pipeline">How It Works</a>
+          <a href="#faq">FAQ</a>
           <a href="#download">Download</a>
         </nav>
 
@@ -134,27 +163,31 @@
               </button>
             </div>
 
-            <!-- Interactive Flow Pill Replica -->
+            <!-- Replica of the app's floating bar (FlowPillWidget) -->
             <div class="flow-pill-dock">
-              <div class="flow-pill hover-expanded" id="heroPill" title="Hover to expand record button or click to try">
-                <div class="pill-waves" aria-hidden="true">
-                  <span class="pill-wave-bar"></span>
-                  <span class="pill-wave-bar"></span>
-                  <span class="pill-wave-bar"></span>
-                  <span class="pill-wave-bar"></span>
-                  <span class="pill-wave-bar"></span>
-                  <span class="pill-wave-bar"></span>
-                  <span class="pill-wave-bar"></span>
-                  <span class="pill-wave-bar"></span>
+              <div class="wl-bar" id="heroPill" data-state="idle">
+                <button type="button" class="wl-capsule" id="heroCapsule" aria-label="Play the dictation demo">
+                  <span class="wl-bars" aria-hidden="true"><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span><span class="wl-b"></span></span>
+                  <svg class="wl-spin" viewBox="0 0 12 12" aria-hidden="true">
+                    <g stroke="#fff" stroke-width="1.6" stroke-linecap="round">
+                      <line x1="6" y1="0.8" x2="6" y2="3.4" opacity="1"/>
+                      <line x1="9.68" y1="2.32" x2="7.84" y2="4.16" opacity=".88"/>
+                      <line x1="11.2" y1="6" x2="8.6" y2="6" opacity=".75"/>
+                      <line x1="9.68" y1="9.68" x2="7.84" y2="7.84" opacity=".63"/>
+                      <line x1="6" y1="11.2" x2="6" y2="8.6" opacity=".5"/>
+                      <line x1="2.32" y1="9.68" x2="4.16" y2="7.84" opacity=".38"/>
+                      <line x1="0.8" y1="6" x2="3.4" y2="6" opacity=".25"/>
+                      <line x1="2.32" y1="2.32" x2="4.16" y2="4.16" opacity=".13"/>
+                    </g>
+                  </svg>
+                </button>
+                <div class="wl-hover">
+                  <div class="wl-tip" id="heroTip">Dictate <b>Ctrl + Win</b></div>
+                  <button type="button" class="wl-mic" id="heroMic" aria-label="Dictate (demo)">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.4" y="1" width="5.2" height="9" rx="2.6" fill="#fff"/><path d="M3 7.6a5 5 0 0 0 10 0M8 12.6v2.4" stroke="#fff" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg>
+                  </button>
+                  <button type="button" class="wl-rec" id="heroRec" aria-label="Record meeting (demo)"><span></span></button>
                 </div>
-                <span class="pill-label" id="pillLabel">Polishing...</span>
-                <button
-                  type="button"
-                  id="pillRecBtn"
-                  class="pill-rec-btn"
-                  aria-label="Start Demo Dictation"
-                  title="Quick Record"
-                ></button>
               </div>
             </div>
           </div>
@@ -261,7 +294,7 @@
             <div>
               <h3 class="card-title">Auto-Detect Calls &amp; Hover Bar</h3>
               <p class="card-desc">
-                Automatically detects calls — or hover over the compact floating bar at the bottom of your screen to start any standalone saved recording.
+                Automatically detects calls — or hover the floating bar and tap its record button to save any standalone recording.
               </p>
             </div>
             <div class="card-visual">
@@ -327,6 +360,144 @@
               </div>
             </div>
           </article>
+        </div>
+      </section>
+
+      <!-- SMARTER SECTION (v0.2.4–0.2.5) -->
+      <section class="section" id="smarter">
+        <div class="section-header reveal">
+          <div class="section-eyebrow">New in v0.2.5</div>
+          <h2 class="section-title">Gets faster and smarter every time you talk.</h2>
+          <p class="section-desc">
+            WhisperLM learns your words, finishes while you're still speaking, and never drops what you said.
+          </p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="bento-card reveal">
+            <div>
+              <h3 class="card-title">A Dictionary That Builds Itself</h3>
+              <p class="card-desc">
+                Names, acronyms and product terms you actually say are learned from your past dictations — and from your
+                local Wispr Flow history if you have it. No typing lists. Pin or dismiss anything in one click.
+              </p>
+            </div>
+            <div class="card-visual learn-visual">
+              <div class="learn-row"><span class="learn-heard">“post gress Q L”</span><span class="learn-arrow">→</span><span class="learn-fixed">PostgreSQL</span></div>
+              <div class="learn-label">Learned from your dictations</div>
+              <div class="app-chip-cloud" id="learnChips">
+                <span class="app-chip learn-chip" style="--i: 0">PostgreSQL</span>
+                <span class="app-chip learn-chip" style="--i: 1">Figma</span>
+                <span class="app-chip learn-chip" style="--i: 2">NVIDIA</span>
+                <span class="app-chip learn-chip" style="--i: 3">Google Drive</span>
+                <span class="app-chip learn-chip" style="--i: 4">Kubernetes</span>
+                <span class="app-chip learn-chip" style="--i: 5">JazakAllah</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card reveal">
+            <div>
+              <h3 class="card-title">Ready the Moment You Stop</h3>
+              <p class="card-desc">
+                Finished phrases are transcribed and polished in the background while you keep talking, cut at natural
+                pauses. When you let go, only the last few seconds are left — on a 30-second test dictation, text landed
+                about 0.2 s after release.
+              </p>
+            </div>
+            <div class="card-visual chunk-visual" aria-hidden="true">
+              <div class="chunk-track">
+                <span class="chunk done" style="--w: 30%"></span>
+                <span class="chunk done" style="--w: 26%"></span>
+                <span class="chunk done" style="--w: 28%"></span>
+                <span class="chunk tail" style="--w: 16%"></span>
+              </div>
+              <div class="chunk-legend">
+                <span><i class="dot dot-done"></i>Polished while you speak</span>
+                <span><i class="dot dot-tail"></i>Finished after release</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card reveal">
+            <div>
+              <h3 class="card-title">Never Lose a Dictation</h3>
+              <p class="card-desc">
+                Clicked somewhere else while it was finishing? WhisperLM puts focus back on the window you started in
+                before pasting. If that window is gone, your text waits on the clipboard.
+              </p>
+            </div>
+            <div class="card-visual focus-visual">
+              <div class="focus-step"><span class="focus-ico">1</span><span>You talk in <strong>Notes</strong>, then click into Chrome</span></div>
+              <div class="focus-step"><span class="focus-ico">2</span><span>Text is pasted back into <strong>Notes</strong></span></div>
+              <div class="focus-step muted"><span class="focus-ico">↺</span><span>Window closed? “Copied — press Ctrl+V”</span></div>
+            </div>
+          </article>
+
+          <article class="bento-card reveal">
+            <div>
+              <h3 class="card-title">Follows You Across Monitors</h3>
+              <p class="card-desc">
+                The floating bar moves to whichever screen you're working on. Keep it at the bottom center, dock it
+                upright on the right edge like a sidebar, or drag it anywhere.
+              </p>
+            </div>
+            <div class="card-visual monitors-visual" aria-hidden="true">
+              <div class="mon mon-a"><span class="mon-bar h"></span></div>
+              <div class="mon mon-b"><span class="mon-bar v"></span></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section class="section" id="faq">
+        <div class="section-header reveal">
+          <div class="section-eyebrow">Questions</div>
+          <h2 class="section-title">Good to know.</h2>
+        </div>
+        <div class="faq-list reveal">
+          <details class="faq-item">
+            <summary>Does my voice ever leave my computer?</summary>
+            <p>
+              No. Speech recognition (Whisper large-v3-turbo) and the AI clean-up (Qwen3-4B) both run on your own
+              machine. History is stored in <code>%APPDATA%\WhisperLM</code>. Cloud backup is optional and goes only to
+              your own Google Drive, OneDrive, Dropbox, Firebase or GitHub Gist.
+            </p>
+          </details>
+          <details class="faq-item">
+            <summary>What do I need to run it?</summary>
+            <p>
+              Windows 10 or 11 (64-bit). A graphics card with Vulkan support (most NVIDIA, AMD and Intel GPUs from the
+              last several years) makes it fast. On first launch it downloads about 4 GB of speech and language models.
+            </p>
+          </details>
+          <details class="faq-item">
+            <summary>Is it really free?</summary>
+            <p>Yes. No account, no subscription, no usage limits — it runs on hardware you already own.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Does it work on Mac or Linux?</summary>
+            <p>
+              Not yet. Hotkeys, pasting into other apps and system-audio capture use Windows-specific APIs, so WhisperLM
+              is Windows-only for now.
+            </p>
+          </details>
+          <details class="faq-item">
+            <summary>I also use Wispr Flow. Will they clash?</summary>
+            <p>
+              Both use <span class="kbd">Ctrl</span> + <span class="kbd">Win</span> by default, so pick a different hold
+              key in WhisperLM's Settings if you keep both running. WhisperLM can also learn your vocabulary from Wispr
+              Flow's local history (read-only), so you don't start from zero.
+            </p>
+          </details>
+          <details class="faq-item">
+            <summary>How do updates work?</summary>
+            <p>
+              WhisperLM checks GitHub Releases and offers <strong>Update Now</strong> when a new version is out. It
+              upgrades in place and keeps your history, dictionary and models.
+            </p>
+          </details>
         </div>
       </section>
 
