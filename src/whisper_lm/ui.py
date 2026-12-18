@@ -18,7 +18,9 @@ import sounddevice as sd
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
+    QElapsedTimer,
     QPoint,
+    QPointF,
     QPropertyAnimation,
     QRectF,
     Qt,
@@ -35,6 +37,7 @@ from PySide6.QtGui import (
     QCursor,
     QDesktopServices,
     QFont,
+    QFontMetrics,
     QIcon,
     QLinearGradient,
     QPainter,
@@ -388,143 +391,88 @@ def _draw_pill_shell(
     painter.drawPath(shell_path)
 
 
-class _WaveformWidget(QWidget):
-    """Fluid symmetrical monochrome waveform centered inside the floating dictation pill."""
+def _ease_out_cubic(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 3
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setMinimumHeight(0)
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._bars: list[float] = [0.18] * 11
-        self._mode = "idle"
-        self._phase = 0.0
-        self._reveal = 1.0
-        self._center_weights = [
-            0.30, 0.44, 0.62, 0.80, 0.94, 1.0, 0.94, 0.80, 0.62, 0.44, 0.30,
-        ]
 
-    def set_reveal(self, value: float) -> None:
-        self._reveal = max(0.0, min(1.0, float(value)))
-        self.update()
+class _Tween:
+    """A float that eases from its current value to a target over a fixed duration."""
 
-    def set_mode(self, mode: str) -> None:
-        self._mode = mode
-        if mode == "idle":
-            self._bars = [0.18] * len(self._bars)
-        self.update()
+    def __init__(self, value: float) -> None:
+        self.value = value
+        self._start = value
+        self._target = value
+        self._t0 = 0.0
+        self._dur = 0.0
 
-    def step_animation(self, level: float, phase: float) -> None:
-        self._phase = phase
-        n = len(self._bars)
-        if self._mode == "listening":
-            floor = 0.16
-            effective = max(0.09, level)
-            for idx in range(n):
-                wave = 0.72 + 0.28 * math.sin(phase * 1.45 - idx * 0.62)
-                harmonic = 0.14 * math.cos(phase * 2.15 + idx * 0.95)
-                target = floor + max(0.0, (effective * wave + harmonic)) * self._center_weights[idx] * 0.92
-                self._bars[idx] = self._bars[idx] * 0.48 + min(1.0, target) * 0.52
-        elif self._mode in {"loading", "transcribing", "cleaning"}:
-            for idx in range(n):
-                travel = 0.5 + 0.5 * math.sin(phase * 1.15 - idx * 0.68)
-                target = 0.16 + 0.42 * travel * self._center_weights[idx]
-                self._bars[idx] = self._bars[idx] * 0.52 + target * 0.48
-        self.update()
-
-    def paintEvent(self, _event) -> None:
-        if self._reveal < 0.03:
+    def to(self, target: float, duration_s: float, now: float) -> None:
+        if abs(target - self._target) < 1e-6 and self._dur > 0:
             return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        n = len(self._bars)
-        bar_w = 2.2
-        gap = 2.5
-        total_w = n * bar_w + (n - 1) * gap
-        start_x = (self.width() - total_w) / 2.0
-        cy = self.height() / 2.0
-        max_h = max(4.0, min(16.0, self.height() - 4.0))
+        self._start = self.value
+        self._target = target
+        self._t0 = now
+        self._dur = max(0.0, duration_s)
+        if self._dur == 0.0:
+            self.value = target
 
-        painter.setPen(Qt.PenStyle.NoPen)
-        alpha = int(round((242 if self._mode == "listening" else 195) * self._reveal))
-        wave_color = (
-            QColor(123, 139, 255, alpha)
-            if self._mode in {"cleaning", "loading"}
-            else QColor(250, 250, 252, alpha)
-        )
-        painter.setBrush(QBrush(wave_color))
-        scale_h = 0.4 + 0.6 * self._reveal
-        for idx, val in enumerate(self._bars):
-            bh = max(2.4, min(max_h, val * max_h * scale_h))
-            x = start_x + idx * (bar_w + gap)
-            y = cy - bh / 2.0
-            painter.drawRoundedRect(QRectF(x, y, bar_w, bh), 1.1, 1.1)
+    def snap(self, value: float) -> None:
+        self.value = self._start = self._target = value
+        self._dur = 0.0
 
+    def step(self, now: float) -> bool:
+        """Advance; returns True while still moving."""
+        if self._dur <= 0.0:
+            self.value = self._target
+            return False
+        p = (now - self._t0) / self._dur
+        if p >= 1.0:
+            self.value = self._target
+            self._dur = 0.0
+            return False
+        self.value = self._start + (self._target - self._start) * _ease_out_cubic(p)
+        return True
 
-class _FlowRecordButton(QPushButton):
-    """Compact circular record/stop control shown when hovering the resting Flow Bar."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._recording = False
-        self._hovered = False
-        self.setFixedSize(20, 20)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMouseTracking(True)
-        self.setToolTip("Start Recording")
-
-    def set_recording(self, active: bool) -> None:
-        self._recording = active
-        self.setToolTip("Stop Recording" if active else "Start Recording")
-        self.update()
-
-    def enterEvent(self, event) -> None:
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-
-        bg_alpha = 40 if self._recording else (28 if self._hovered else 14)
-        bg = QColor(239, 68, 68, bg_alpha) if self._recording else QColor(255, 255, 255, bg_alpha)
-        painter.setBrush(bg)
-        painter.drawEllipse(QRectF(1.0, 1.0, 18.0, 18.0))
-
-        cx, cy = self.width() / 2.0, self.height() / 2.0
-        painter.setBrush(QColor(_ACCENT_RED))
-        if self._recording:
-            painter.drawRoundedRect(QRectF(cx - 3.25, cy - 3.25, 6.5, 6.5), 1.5, 1.5)
-        else:
-            painter.drawEllipse(QRectF(cx - 3.5, cy - 3.5, 7.0, 7.0))
+    @property
+    def target(self) -> float:
+        return self._target
 
 
 class FlowPillWidget(QWidget):
-    """Minimal Wispr Flow-style floating bar: tiny resting icon, hover Record control, active waves."""
+    """Minimal monochrome floating dictation bar.
+
+    Idle: a tiny outlined capsule. Listening: grows (~110 ms, ease-out) into a black capsule
+    whose row of dots becomes white bars that stretch with your voice, tallest in the middle.
+    Processing: bars freeze grey into a taper and a small spinner turns at the end.
+    Done: snaps back to the idle outline. Hover: mic button + record button + shortcut tooltip.
+    Docks along the bottom edge (horizontal) or the right edge (vertical).
+    """
 
     state_requested = Signal(str, str, int)
     level_received = Signal(float)
     recording_state_changed = Signal(bool)
 
-    _IDLE_SIZE = (42, 22)
-    _HOVER_SIZE = (88, 34)
-    _ACTIVE_SIZE = (104, 40)
-
-    # (inset_x, inset_y, radius, glyph_alpha, glyph_shift_x, wave_reveal, label_alpha, rec_alpha)
-    _MODE_SPECS: dict[str, tuple[float, float, float, float, float, float, float, float]] = {
-        "idle": (5.0, 4.0, 7.0, 1.0, 0.0, 0.0, 0.0, 0.0),
-        "hover": (6.0, 5.0, 12.0, 1.0, -16.0, 0.0, 0.0, 1.0),
-        "active": (8.0, 6.0, 14.0, 0.0, 0.0, 1.0, 0.0, 0.0),
-        "text": (8.0, 6.0, 14.0, 0.0, 0.0, 0.0, 1.0, 0.0),
-    }
+    # Capsule (length along the bar, thickness across it) per visual mode, in logical px.
+    _IDLE_DIMS = (46.0, 10.0)
+    _ACTIVE_DIMS = (84.0, 34.0)
+    _BUSY_DIMS = (98.0, 34.0)
+    _HOVER_DIMS = (50.0, 34.0)
+    _TEXT_THICKNESS = 30.0
+    _BAR_COUNT = 11
+    _BAR_WIDTH = 2.4
+    _BAR_GAP = 2.2
+    _BAR_MAX = 15.0
+    _BAR_WEIGHTS = (0.34, 0.48, 0.63, 0.78, 0.92, 1.0, 0.92, 0.78, 0.63, 0.48, 0.34)
+    _REC_DIAMETER = 30.0
+    _GROUP_GAP = 6.0
+    _EDGE_MARGIN = 8.0
+    _MORPH_S = 0.11
+    # Window canvas (fixed, so the bar never jitters while animating).
+    _CANVAS_H = (300, 104)  # bottom dock (w, h)
+    _CANVAS_V = (300, 190)  # right dock (w, h)
+    # Kept for callers/tests that read the resting footprint.
+    _IDLE_SIZE = (46, 10)
+    _ACTIVE_SIZE = (84, 34)
 
     def __init__(
         self,
@@ -533,6 +481,9 @@ class FlowPillWidget(QWidget):
         on_toggle_recording: Callable[[], None] | None = None,
         on_open_hub: Callable[[], None] | None = None,
         on_set_always_on: Callable[[bool], None] | None = None,
+        dock: str = "bottom",
+        hotkey_label: str = "Ctrl + Win",
+        on_set_dock: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__()
         self.setWindowFlags(
@@ -544,66 +495,62 @@ class FlowPillWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self._always_on = always_on
         self._on_toggle_dictate = on_toggle_dictate
         self._on_toggle_recording = on_toggle_recording
         self._on_open_hub = on_open_hub
         self._on_set_always_on = on_set_always_on
+        self._on_set_dock = on_set_dock
+        self._dock = "right" if dock == "right" else "bottom"
+        self._hotkey_label = hotkey_label
 
         self._state = "idle"
+        self._message = ""
         self._session_recording = False
-        self._phase = 0.0
-        self._target_level = 0.0
-        self._display_level = 0.0
         self._hovered = False
+        self._hover_part = ""  # "" | "mic" | "rec"
         self._press_global: QPoint | None = None
         self._drag_offset: QPoint | None = None
         self._dragging = False
-        self._custom_bottom_center: QPoint | None = None
+        self._custom_anchor: QPoint | None = None
+        self._screen_name = ""
 
-        self._visual_mode = "idle" if always_on else "active"
-        self._from_visuals = self._MODE_SPECS[self._visual_mode]
-        self._from_size = self._IDLE_SIZE if always_on else self._ACTIVE_SIZE
-        self._morph_target_size = self._from_size
-        self._morph_progress = 1.0
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        now = self._now()
+        idle_l, idle_t = self._IDLE_DIMS
+        self._length = _Tween(idle_l)
+        self._thick = _Tween(idle_t)
+        self._border = _Tween(0.56)   # outline alpha: bright when idle, dim when active
+        self._bars_a = _Tween(0.0)    # waveform visibility
+        self._busy_a = _Tween(0.0)    # processing look (grey taper + spinner)
+        self._hover_a = _Tween(0.0)   # hover controls + tooltip
+        self._text_a = _Tween(0.0)    # message text
+        self._opacity = _Tween(1.0 if always_on else 0.0)
+        self._tweens = (self._length, self._thick, self._border, self._bars_a, self._busy_a,
+                        self._hover_a, self._text_a, self._opacity)
+        del now
 
-        self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(12, 6, 12, 6)
-        self._layout.setSpacing(0)
-
-        self._waveform = _WaveformWidget()
-        self._label = QLabel()
-        self._label.setMinimumWidth(0)
-        self._label.setFont(QFont("Segoe UI", 9, QFont.Weight.Medium))
-        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._label.setStyleSheet(f"color: {_TEXT_PRIMARY}; background: transparent;")
-        self._label.hide()
-
-        self._layout.addWidget(self._waveform, 1)
-        self._layout.addWidget(self._label, 1)
-
-        self._record_btn = _FlowRecordButton(self)
-        self._record_btn.hide()
-        if self._on_toggle_recording is not None:
-            self._record_btn.clicked.connect(self._on_toggle_recording)
-
-        self._hide_timer = QTimer(self)
-        self._hide_timer.setSingleShot(True)
-        self._hide_timer.timeout.connect(lambda: self.set_state("fade_out", "", 0))
-
-        self._hover_collapse_timer = QTimer(self)
-        self._hover_collapse_timer.setSingleShot(True)
-        self._hover_collapse_timer.setInterval(140)
-        self._hover_collapse_timer.timeout.connect(self._on_hover_collapse_timeout)
+        self._level_target = 0.0
+        self._level = 0.0
+        self._bars = [0.0] * self._BAR_COUNT
+        self._phase = 0.0
+        self._spin = 0.0
 
         self._anim_timer = QTimer(self)
+        self._anim_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._anim_timer.setInterval(16)
         self._anim_timer.timeout.connect(self._on_anim_tick)
 
-        # Follow the monitor the user is working on (checked cheaply a few times per second).
-        self._screen_name = ""
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(lambda: self.set_state("idle", "", 0))
+
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.timeout.connect(self._apply_hover)
+
         self._follow_timer = QTimer(self)
         self._follow_timer.setInterval(450)
         self._follow_timer.timeout.connect(self._follow_active_screen)
@@ -613,216 +560,291 @@ class FlowPillWidget(QWidget):
         self.level_received.connect(self.set_audio_level)
         self.recording_state_changed.connect(self._set_recording_active)
 
-        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade_anim.setDuration(110)
-        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._fade_anim.finished.connect(self._on_fade_finished)
-        self._hiding_after_fade = False
-
-        self._morph_anim = QPropertyAnimation(self, b"morphProgress", self)
-        self._morph_anim.setDuration(180)
-        self._morph_anim.finished.connect(self._on_morph_finished)
-
+        self._apply_canvas()
         if self._always_on:
-            self.set_state("idle", "", 0)
-        else:
-            self.setFixedSize(*self._ACTIVE_SIZE)
+            self._reposition()
+            self.show()
+            _apply_noactivate_style(self)
 
-    def _set_recording_active(self, active: bool) -> None:
-        self._session_recording = bool(active)
-        self._record_btn.set_recording(self._session_recording)
+    # --- public API --------------------------------------------------------------
+
+    def set_hotkey_label(self, label: str) -> None:
+        self._hotkey_label = label
         self.update()
 
-    def _should_hover_expand(self) -> bool:
-        return (
-            self._always_on
-            and self._state == "idle"
-            and self._hovered
-            and not self._dragging
-            and self._on_toggle_recording is not None
-        )
-
-    def _position_record_btn(self, w: int | None = None, h: int | None = None) -> None:
-        pw = self.width() if w is None else w
-        ph = self.height() if h is None else h
-        bx = max(4, pw - 33)
-        by = max(2, (ph - self._record_btn.height()) // 2)
-        self._record_btn.move(bx, by)
-
-    def _current_visuals(self) -> tuple[float, float, float, float, float, float, float, float]:
-        t = max(0.0, min(1.0, self._morph_progress))
-        target = self._MODE_SPECS[self._visual_mode]
-        a0, a1, a2, a3, a4, a5, a6, a7 = self._from_visuals
-        b0, b1, b2, b3, b4, b5, b6, b7 = target
-        return (
-            a0 + (b0 - a0) * t,
-            a1 + (b1 - a1) * t,
-            a2 + (b2 - a2) * t,
-            a3 + (b3 - a3) * t,
-            a4 + (b4 - a4) * t,
-            a5 + (b5 - a5) * t,
-            a6 + (b6 - a6) * t,
-            a7 + (b7 - a7) * t,
-        )
-
-    def _begin_morph(
-        self,
-        to_mode: str,
-        to_size: tuple[int, int],
-        duration: int,
-        curve: QEasingCurve.Type,
-    ) -> None:
-        self._from_visuals = self._current_visuals()
-        self._from_size = (self.width(), self.height())
-        self._visual_mode = to_mode
-        self._morph_target_size = to_size
-        self._morph_anim.stop()
-        self._morph_anim.setDuration(duration)
-        self._morph_anim.setEasingCurve(curve)
-        self._morph_anim.setStartValue(0.0)
-        self._morph_anim.setEndValue(1.0)
-        self._set_morph_progress(0.0)
-        self._morph_anim.start()
-
-    def _get_morph_progress(self) -> float:
-        return self._morph_progress
-
-    def _set_morph_progress(self, value: float) -> None:
-        self._morph_progress = value
-        clamped = max(0.0, value)
-        fw, fh = self._from_size
-        tw, th = self._morph_target_size
-        w = max(self._IDLE_SIZE[0], int(round(fw + (tw - fw) * clamped)))
-        h = max(self._IDLE_SIZE[1], int(round(fh + (th - fh) * clamped)))
-
-        _, _, _, _, _, wave_rev, label_a, rec_a = self._current_visuals()
-        margin_frac = max(wave_rev, label_a)
-        mx = int(round(12 * margin_frac))
-        my = int(round(6 * margin_frac))
-        self._layout.setContentsMargins(mx, my, mx, my)
-        self._waveform.set_reveal(wave_rev)
-        if self._state in {"loading", "done", "error"}:
-            self._label.setVisible(label_a >= 0.65)
-        show_rec = self._always_on and self._state == "idle" and rec_a >= 0.72 and self._on_toggle_recording is not None
-        if show_rec:
-            self._position_record_btn(w, h)
-            self._record_btn.show()
-        else:
-            self._record_btn.hide()
-        self.setFixedSize(w, h)
+    def set_dock(self, dock: str) -> None:
+        self._dock = "right" if dock == "right" else "bottom"
+        self._custom_anchor = None
+        self._apply_canvas()
         self._reposition()
         self.update()
 
-    morphProgress = Property(float, _get_morph_progress, _set_morph_progress)
-
-    def _on_morph_finished(self) -> None:
-        if self._state == "idle" and self._always_on:
-            self._waveform.set_mode("idle")
-            self._waveform.hide()
-            self._label.hide()
-            self._layout.setContentsMargins(0, 0, 0, 0)
-            if self._visual_mode == "hover":
-                self.setFixedSize(*self._HOVER_SIZE)
-                self._reposition()
-                if self._on_toggle_recording is not None:
-                    self._position_record_btn()
-                    self._record_btn.show()
-            else:
-                self._record_btn.hide()
-                self.setFixedSize(*self._IDLE_SIZE)
-                self._reposition()
-            self.update()
-
     def set_always_on(self, enabled: bool) -> None:
         self._always_on = enabled
-        self._hover_collapse_timer.stop()
         if self._state == "idle":
-            self._morph_anim.stop()
+            if enabled:
+                self._reposition()
+                self.show()
+                _apply_noactivate_style(self)
+                self._opacity.to(1.0, self._MORPH_S, self._now())
+            else:
+                self._opacity.to(0.0, self._MORPH_S, self._now())
+            self._kick()
+
+    def set_audio_level(self, level: float) -> None:
+        self._level_target = max(self._level_target * 0.4, max(0.0, min(1.0, float(level))))
+
+    def set_state(self, state: str, message: str = "", auto_hide_ms: int = 0) -> None:
+        self._hide_timer.stop()
+        if state == "fade_out":
+            state = "idle"
+        self._state = state
+        self._message = message
+        now = self._now()
+        d = self._MORPH_S
+
+        if state != "idle":
+            self._hover_timer.stop()
             self._hovered = False
-            self._visual_mode = "idle" if enabled else "active"
-            self._from_visuals = self._MODE_SPECS[self._visual_mode]
-            self._morph_progress = 1.0
-            self.set_state("idle", "", 0)
+            self._hover_part = ""
+            if not self.isVisible():
+                self._reposition()
+                self.show()
+                _apply_noactivate_style(self)
+            self._opacity.to(1.0, d, now)
 
-    def _on_fade_finished(self) -> None:
-        if self._hiding_after_fade:
-            self._hiding_after_fade = False
-            self.hide()
+        if state == "listening":
+            self._set_dims(self._ACTIVE_DIMS, now)
+            self._border.to(0.36, d, now)
+            self._bars_a.to(1.0, 0.06, now)
+            self._busy_a.to(0.0, d, now)
+            self._hover_a.to(0.0, 0.08, now)
+            self._text_a.to(0.0, 0.06, now)
+            self._bars = [0.0] * self._BAR_COUNT
+        elif state in {"transcribing", "cleaning"}:
+            self._set_dims(self._BUSY_DIMS, now)
+            self._border.to(0.36, d, now)
+            self._bars_a.to(1.0, d, now)
+            self._busy_a.to(1.0, 0.14, now)
+            self._hover_a.to(0.0, 0.08, now)
+            self._text_a.to(0.0, 0.06, now)
+        elif state in {"loading", "done", "error"}:
+            text_w = self._text_width(message or ("Done" if state == "done" else "Error"))
+            self._set_dims((max(64.0, text_w + 28.0), self._TEXT_THICKNESS), now, along_text=True)
+            self._border.to(0.36, d, now)
+            self._bars_a.to(0.0, 0.06, now)
+            self._busy_a.to(0.0, 0.06, now)
+            self._hover_a.to(0.0, 0.08, now)
+            self._text_a.to(1.0, 0.12, now)
+        else:  # idle
+            self._set_dims(self._IDLE_DIMS, now)
+            self._border.to(0.56, d, now)
+            self._bars_a.to(0.0, 0.07, now)
+            self._busy_a.to(0.0, 0.07, now)
+            self._text_a.to(0.0, 0.06, now)
+            self._hover_a.to(0.0, 0.08, now)
+            self._opacity.to(1.0 if self._always_on else 0.0, d, now)
+            if self._hovered:
+                self._apply_hover()
 
-    def _fade_and_hide(self) -> None:
-        self._anim_timer.stop()
-        self._waveform.set_mode("idle")
-        if not self.isVisible():
-            return
-        self._hiding_after_fade = True
-        self._fade_anim.stop()
-        self._fade_anim.setStartValue(self.windowOpacity())
-        self._fade_anim.setEndValue(0.0)
-        self._fade_anim.start()
+        self._kick()
+        if auto_hide_ms > 0:
+            self._hide_timer.start(auto_hide_ms)
 
-    def _on_anim_tick(self) -> None:
-        self._phase += 0.22
-        self._display_level = self._display_level * 0.42 + self._target_level * 0.58
-        self._target_level *= 0.89
-        self._waveform.step_animation(self._display_level, self._phase)
+    # --- geometry ------------------------------------------------------------------
 
-    def _on_hover_collapse_timeout(self) -> None:
-        if self._press_global is not None:
-            return
-        if self.isVisible() and self.rect().contains(self.mapFromGlobal(QCursor.pos())):
-            return
-        self._set_hovered(False)
+    def _now(self) -> float:
+        return self._clock.elapsed() / 1000.0
 
-    def _set_hovered(self, hovered: bool) -> None:
-        if self._hovered == hovered:
-            return
-        self._hovered = hovered
-        if self._always_on and self._state == "idle" and self.isVisible():
-            if hovered and self._should_hover_expand():
-                self._begin_morph("hover", self._HOVER_SIZE, 175, QEasingCurve.Type.OutBack)
-            elif not hovered and self._visual_mode != "idle":
-                self._begin_morph("idle", self._IDLE_SIZE, 165, QEasingCurve.Type.OutCubic)
-                return
+    def _vertical(self) -> bool:
+        return self._dock == "right"
+
+    def _text_width(self, text: str) -> float:
+        return float(QFontMetrics(self._text_font()).horizontalAdvance(text))
+
+    @staticmethod
+    def _text_font() -> QFont:
+        return QFont("Segoe UI", 9, QFont.Weight.DemiBold)
+
+    def _set_dims(self, dims: tuple[float, float], now: float, along_text: bool = False) -> None:
+        length, thick = dims
+        self._length.to(length, self._MORPH_S, now)
+        self._thick.to(thick, self._MORPH_S, now)
+        self._text_mode = along_text
+
+    def _apply_canvas(self) -> None:
+        w, h = self._CANVAS_V if self._vertical() else self._CANVAS_H
+        self.setFixedSize(w, h)
+
+    def _anchor_local(self) -> QPointF:
+        """Center of the capsule inside the canvas (it hugs the docked edge)."""
+        w, h = self.width(), self.height()
+        if self._vertical():
+            return QPointF(w - self._EDGE_MARGIN - self._ACTIVE_DIMS[1] / 2.0, h / 2.0)
+        return QPointF(w / 2.0, h - self._EDGE_MARGIN - self._ACTIVE_DIMS[1] / 2.0)
+
+    def _capsule_rect(self, length: float | None = None, thick: float | None = None) -> QRectF:
+        length = self._length.value if length is None else length
+        thick = self._thick.value if thick is None else thick
+        c = self._anchor_local()
+        if self._text_a.value > 0.01 and getattr(self, "_text_mode", False):
+            # Text capsules always read horizontally, even when docked on the right.
+            if self._vertical():
+                return QRectF(c.x() + thick / 2.0 - length, c.y() - thick / 2.0, length, thick)
+            return QRectF(c.x() - length / 2.0, c.y() - thick / 2.0, length, thick)
+        if self._vertical():
+            return QRectF(c.x() - thick / 2.0, c.y() - length / 2.0, thick, length)
+        return QRectF(c.x() - length / 2.0, c.y() - thick / 2.0, length, thick)
+
+    def _hover_rects(self) -> tuple[QRectF, QRectF]:
+        """Mic capsule and record circle for the hover state, laid out along the bar."""
+        hl, ht = self._HOVER_DIMS
+        d = self._REC_DIAMETER
+        g = self._GROUP_GAP
+        c = self._anchor_local()
+        total = hl + g + d
+        if self._vertical():
+            top = c.y() - total / 2.0
+            mic = QRectF(c.x() - ht / 2.0, top, ht, hl)
+            rec = QRectF(c.x() - d / 2.0, top + hl + g, d, d)
+        else:
+            left = c.x() - total / 2.0
+            mic = QRectF(left, c.y() - ht / 2.0, hl, ht)
+            rec = QRectF(left + hl + g, c.y() - d / 2.0, d, d)
+        return mic, rec
+
+    def _hit_part(self, pos: QPointF) -> str:
+        if self._hover_a.value > 0.5:
+            mic, rec = self._hover_rects()
+            if rec.adjusted(-3, -3, 3, 3).contains(pos) and self._on_toggle_recording is not None:
+                return "rec"
+            if mic.adjusted(-3, -3, 3, 3).contains(pos):
+                return "mic"
+            return ""
+        if self._capsule_rect().adjusted(-8, -8, 8, 8).contains(pos):
+            return "mic"
+        return ""
+
+    # --- animation -----------------------------------------------------------------
+
+    def _kick(self) -> None:
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
         self.update()
 
-    def enterEvent(self, event) -> None:
-        self._hover_collapse_timer.stop()
-        self._set_hovered(True)
-        super().enterEvent(event)
+    def _on_anim_tick(self) -> None:
+        now = self._now()
+        moving = False
+        for tw in self._tweens:
+            moving = tw.step(now) or moving
+        self.setWindowOpacity(max(0.0, min(1.0, self._opacity.value)))
+        if self._opacity.value <= 0.01 and self._opacity.target <= 0.0 and self.isVisible():
+            self.hide()
+
+        self._phase += 0.16
+        self._spin = (self._spin + 0.016 / 0.09) % 8.0  # one spoke step every ~90 ms
+        # Audio envelope: quick attack, softer release (feels like it breathes with your voice).
+        self._level += (self._level_target - self._level) * (0.55 if self._level_target > self._level else 0.2)
+        self._level_target *= 0.86
+        busy = self._busy_a.value
+        for i, w in enumerate(self._BAR_WEIGHTS):
+            jitter = 0.84 + 0.16 * math.sin(self._phase * (1.3 + 0.17 * i) + i * 1.7)
+            live = min(1.0, self._level * 1.7) * w * jitter
+            frozen = 0.18 + 0.42 * w
+            target = live * (1.0 - busy) + frozen * busy
+            k = 0.55 if target > self._bars[i] else 0.24
+            self._bars[i] += (target - self._bars[i]) * k
+
+        self.update()
+        active = self._state in {"listening", "transcribing", "cleaning"}
+        if not moving and not active:
+            self._anim_timer.stop()
+
+    def _follow_active_screen(self) -> None:
+        if not self.isVisible() or self._dragging or self._press_global is not None:
+            return
+        screen = _active_screen()
+        if screen is None or screen.name() == self._screen_name:
+            return
+        self._reposition()
+        self.setWindowOpacity(0.0)
+        self._opacity.snap(0.0)
+        self._opacity.to(1.0, 0.16, self._now())
+        self._kick()
+
+    def _reposition(self) -> None:
+        screen = _active_screen()
+        if not screen:
+            return
+        self._screen_name = screen.name()
+        avail = screen.availableGeometry()
+        anchor = self._anchor_local()
+        if self._custom_anchor is not None and avail.contains(self._custom_anchor):
+            target = self._custom_anchor
+        elif self._vertical():
+            target = QPoint(avail.x() + avail.width() - int(round(self.width() - anchor.x())),
+                            avail.y() + avail.height() // 2)
+        else:
+            target = QPoint(avail.x() + avail.width() // 2,
+                            avail.y() + avail.height() - int(round(self.height() - anchor.y())))
+        self.move(int(round(target.x() - anchor.x())), int(round(target.y() - anchor.y())))
+
+    # --- hover / mouse ---------------------------------------------------------------
+
+    def _apply_hover(self) -> None:
+        now = self._now()
+        show = (
+            self._hovered and self._state == "idle" and self._always_on and not self._dragging
+        )
+        # Quick cross-fade: the idle outline stays put and vanishes while the controls scale in.
+        self._hover_a.to(1.0 if show else 0.0, 0.09 if show else 0.12, now)
+        self._kick()
+
+    def _set_recording_active(self, active: bool) -> None:
+        self._session_recording = bool(active)
+        self.update()
+
+    def mouseMoveEvent(self, event) -> None:
+        pos = event.position()
+        if self._press_global is not None and self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            gpos = event.globalPosition().toPoint()
+            if (gpos - self._press_global).manhattanLength() >= 6:
+                self._dragging = True
+                self.move(gpos - self._drag_offset)
+                a = self._anchor_local()
+                self._custom_anchor = QPoint(self.x() + int(a.x()), self.y() + int(a.y()))
+            event.accept()
+            return
+        part = self._hit_part(pos)
+        if part != self._hover_part:
+            self._hover_part = part
+            self.update()
+        over = bool(part) or (self._hover_a.value > 0.5 and self._tooltip_rect().contains(pos))
+        if over and not self._hovered:
+            self._hovered = True
+            self._hover_timer.start(60)
+        elif not over and self._hovered:
+            self._hovered = False
+            self._hover_timer.start(150)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if part else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:
-        self._hover_collapse_timer.start()
+        if self._press_global is None:
+            self._hovered = False
+            self._hover_part = ""
+            self._hover_timer.start(150)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._hover_collapse_timer.stop()
-            pos = event.globalPosition().toPoint()
-            self._press_global = pos
-            self._drag_offset = pos - self.frameGeometry().topLeft()
+            gpos = event.globalPosition().toPoint()
+            self._press_global = gpos
+            self._drag_offset = gpos - self.frameGeometry().topLeft()
             self._dragging = False
             event.accept()
             return
         super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._press_global is not None and self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            pos = event.globalPosition().toPoint()
-            if (pos - self._press_global).manhattanLength() >= 6:
-                self._dragging = True
-                target = pos - self._drag_offset
-                screen = _active_screen(pos)
-                if screen:
-                    avail = screen.availableGeometry()
-                    nx = max(avail.x() + 4, min(avail.x() + avail.width() - self.width() - 4, target.x()))
-                    ny = max(avail.y() + 4, min(avail.y() + avail.height() - self.height() - 4, target.y()))
-                    self.move(nx, ny)
-                    self._custom_bottom_center = QPoint(nx + self.width() // 2, ny + self.height())
-                else:
-                    self.move(target)
-            event.accept()
-            return
-        super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._press_global is not None:
@@ -831,12 +853,14 @@ class FlowPillWidget(QWidget):
             self._drag_offset = None
             self._dragging = False
             if not was_drag:
-                if self._state == "loading" and self._on_open_hub is not None:
-                    self._on_open_hub()
-                elif self._on_toggle_dictate is not None:
-                    self._on_toggle_dictate()
-            elif not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
-                self._hover_collapse_timer.start()
+                part = self._hit_part(event.position())
+                if part == "rec" and self._on_toggle_recording is not None:
+                    self._on_toggle_recording()
+                elif part == "mic" or self._state != "idle":
+                    if self._state == "loading" and self._on_open_hub is not None:
+                        self._on_open_hub()
+                    elif self._on_toggle_dictate is not None:
+                        self._on_toggle_dictate()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -846,261 +870,199 @@ class FlowPillWidget(QWidget):
         menu.setStyleSheet(_DARK_MENU_QSS)
         if self._on_toggle_dictate is not None:
             label = "Stop Dictation" if self._state == "listening" else "Start Dictation"
-            dictate_act = menu.addAction(label)
-            dictate_act.triggered.connect(self._on_toggle_dictate)
+            menu.addAction(label).triggered.connect(self._on_toggle_dictate)
         if self._on_toggle_recording is not None:
             rec_label = "Stop Recording" if self._session_recording else "Start Recording"
-            rec_act = menu.addAction(rec_label)
-            rec_act.triggered.connect(self._on_toggle_recording)
+            menu.addAction(rec_label).triggered.connect(self._on_toggle_recording)
         if self._on_open_hub is not None:
-            open_act = menu.addAction("Open WhisperLM")
-            open_act.triggered.connect(self._on_open_hub)
-        if self._custom_bottom_center is not None:
-            reset_act = menu.addAction("Reset Icon Position")
-            reset_act.triggered.connect(self._reset_position)
+            menu.addAction("Open WhisperLM").triggered.connect(self._on_open_hub)
         menu.addSeparator()
+        other = "bottom" if self._vertical() else "right"
+        dock_act = menu.addAction("Dock to Bottom" if other == "bottom" else "Dock to Right Edge")
+        dock_act.triggered.connect(lambda: (self._on_set_dock(other) if self._on_set_dock else self.set_dock(other)))
+        if self._custom_anchor is not None:
+            menu.addAction("Reset Position").triggered.connect(self._reset_position)
         hide_act = menu.addAction("Hide Floating Bar")
         hide_act.triggered.connect(lambda: (self._on_set_always_on(False) if self._on_set_always_on else self.set_always_on(False)))
         menu.popup(event.globalPos())
         event.accept()
 
     def _reset_position(self) -> None:
-        self._custom_bottom_center = None
+        self._custom_anchor = None
         self._reposition()
 
-    def _pill_glow_color(self) -> QColor | None:
-        if self._state == "listening":
-            pulse = 0.55 + 0.45 * math.sin(self._phase * 1.15)
-            return QColor(123, 139, 255, int(round(52 + 68 * pulse)))
-        if self._state in {"cleaning", "loading", "transcribing"}:
-            pulse = 0.5 + 0.5 * math.sin(self._phase * 0.9)
-            return QColor(123, 139, 255, int(round(36 + 44 * pulse)))
-        if self._state == "error":
-            return QColor(248, 113, 113, 96)
-        if self._session_recording:
-            return QColor(239, 68, 68, 72)
-        if self._hovered:
-            return QColor(123, 139, 255, 65)
-        return None
+    # --- painting --------------------------------------------------------------------
+
+    def _tooltip_text(self) -> tuple[str, str]:
+        if self._hover_part == "rec":
+            return ("Stop recording" if self._session_recording else "Record meeting", "")
+        return ("Dictate", self._hotkey_label)
+
+    def _tooltip_rect(self) -> QRectF:
+        plain, bold = self._tooltip_text()
+        f1 = QFont("Segoe UI", 9)
+        f2 = QFont("Segoe UI", 9, QFont.Weight.Bold)
+        w = QFontMetrics(f1).horizontalAdvance(plain) + (QFontMetrics(f2).horizontalAdvance(" " + bold) if bold else 0) + 24
+        h = 26.0
+        mic, rec = self._hover_rects()
+        target = rec if self._hover_part == "rec" else mic
+        if self._vertical():
+            return QRectF(target.left() - 8.0 - w, target.center().y() - h / 2.0, w, h)
+        return QRectF(target.center().x() - w / 2.0, target.top() - 8.0 - h, w, h)
+
+    def _paint_shell(self, p: QPainter, rect: QRectF, border_alpha: float, fill: QColor) -> None:
+        r = min(rect.width(), rect.height()) / 2.0
+        path = QPainterPath()
+        path.addRoundedRect(rect, r, r)
+        p.fillPath(path, fill)
+        pen = QPen(QColor(255, 255, 255, int(round(255 * max(0.0, min(1.0, border_alpha))))), 1.2)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
 
     def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        glow = self._pill_glow_color()
-        if not self._always_on:
-            rect = QRectF(8.0, 6.0, self.width() - 16.0, self.height() - 12.0)
-            alpha = 46 if self._state == "listening" else (38 if self._state == "error" else 30)
-            _draw_pill_shell(painter, rect, radius=14.0, border_alpha=alpha, glow_color=glow)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        hover_a = self._hover_a.value
+
+        # Invisible hit pad so the tiny idle capsule is easy to hover (alpha 1 still gets mouse).
+        pad = self._capsule_rect().adjusted(-9, -9, 9, 9)
+        p.fillRect(pad, QColor(0, 0, 0, 1))
+
+        if hover_a > 0.01 and self._state == "idle":
+            self._paint_hover(p, hover_a)
+            if hover_a > 0.98:
+                return
+
+        rect = self._capsule_rect()
+        main_a = 1.0 - (min(1.0, hover_a * 2.2) if self._state == "idle" else 0.0)
+        if main_a <= 0.01:
             return
+        p.setOpacity(main_a)
+        self._paint_shell(p, rect, self._border.value, QColor(0, 0, 0, 240))
 
-        inset_x, inset_y, radius, glyph_a, glyph_shift, _, _, rec_a = self._current_visuals()
-        rect = QRectF(inset_x, inset_y, self.width() - 2.0 * inset_x, self.height() - 2.0 * inset_y)
-        is_idle_like = self._state == "idle"
-        base_border = 58 if self._hovered else 34
-        target_border = 46 if self._state == "listening" else (38 if self._state == "error" else 30)
-        border_alpha = int(round(base_border * glyph_a + target_border * (1.0 - glyph_a)))
-        fill_alpha = int(round((248 if self._hovered else 234) * glyph_a + 250 * (1.0 - glyph_a)))
-        _draw_pill_shell(painter, rect, radius=radius, border_alpha=border_alpha, fill_alpha=fill_alpha, glow_color=glow)
+        if self._bars_a.value > 0.01:
+            self._paint_bars(p, rect)
+        if self._busy_a.value > 0.01:
+            self._paint_spinner(p, rect)
+        if self._text_a.value > 0.01 and self._message:
+            p.setOpacity(main_a * self._text_a.value)
+            p.setFont(self._text_font())
+            color = QColor(_ACCENT_RED) if self._state == "error" else QColor(245, 245, 247)
+            p.setPen(color)
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._message)
+        if self._session_recording and self._state == "idle" and hover_a < 0.5:
+            p.setOpacity(1.0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(239, 68, 68, 235))
+            dot = 5.0
+            if self._vertical():
+                p.drawEllipse(QRectF(rect.center().x() - dot / 2, rect.top() - dot - 3, dot, dot))
+            else:
+                p.drawEllipse(QRectF(rect.right() + 3, rect.center().y() - dot / 2, dot, dot))
 
-        if glyph_a > 0.02:
-            glyph_alpha = int(round((242 if self._hovered else 182) * glyph_a))
-            spark_alpha = int(round((245 if self._hovered else 210) * glyph_a))
-            cx = rect.center().x() + glyph_shift
-            cy = rect.center().y()
-            _draw_whisperlm_glyph(
-                painter,
-                QRectF(cx - 6.5, cy - 4.5, 13.0, 9.0),
-                QColor(250, 250, 252, glyph_alpha),
-                QColor(123, 139, 255, spark_alpha),
+    def _paint_bars(self, p: QPainter, rect: QRectF) -> None:
+        n = self._BAR_COUNT
+        span = n * self._BAR_WIDTH + (n - 1) * self._BAR_GAP
+        busy = self._busy_a.value
+        vertical = self._vertical()
+        # During processing the bars shift toward the start to make room for the spinner.
+        shift = -7.0 * busy
+        if vertical:
+            start = rect.center().y() - span / 2.0 + shift
+            cross = rect.center().x()
+        else:
+            start = rect.center().x() - span / 2.0 + shift
+            cross = rect.center().y()
+        reveal = self._bars_a.value
+        p.setPen(Qt.PenStyle.NoPen)
+        for i, val in enumerate(self._bars):
+            length = max(self._BAR_WIDTH, val * self._BAR_MAX) * (0.4 + 0.6 * reveal)
+            voiced = min(1.0, max(0.0, (length - self._BAR_WIDTH * 1.2) / 3.0))
+            alpha = (0.42 + 0.58 * voiced) * (1.0 - 0.5 * busy) * reveal
+            p.setBrush(QColor(255, 255, 255, int(round(255 * alpha))))
+            pos = start + i * (self._BAR_WIDTH + self._BAR_GAP)
+            if vertical:
+                r = QRectF(cross - length / 2.0, pos, length, self._BAR_WIDTH)
+            else:
+                r = QRectF(pos, cross - length / 2.0, self._BAR_WIDTH, length)
+            p.drawRoundedRect(r, self._BAR_WIDTH / 2.0, self._BAR_WIDTH / 2.0)
+
+    def _paint_spinner(self, p: QPainter, rect: QRectF) -> None:
+        a = self._busy_a.value
+        if self._vertical():
+            c = QPointF(rect.center().x(), rect.bottom() - 13.0)
+        else:
+            c = QPointF(rect.right() - 13.0, rect.center().y())
+        head = int(self._spin) % 8
+        for k in range(8):
+            ang = math.radians(k * 45.0 - 90.0)
+            age = (head - k) % 8
+            alpha = (1.0 - age / 8.0) * 0.75 * a
+            pen = QPen(QColor(255, 255, 255, int(round(255 * alpha))), 1.6)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawLine(
+                QPointF(c.x() + 2.4 * math.cos(ang), c.y() + 2.4 * math.sin(ang)),
+                QPointF(c.x() + 5.2 * math.cos(ang), c.y() + 5.2 * math.sin(ang)),
             )
-            if self._session_recording and is_idle_like and rec_a < 0.35:
-                dot_alpha = int(round(235 * glyph_a * (1.0 - rec_a / 0.35)))
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(239, 68, 68, dot_alpha))
-                painter.drawEllipse(QRectF(cx + 8.0, cy - 5.0, 4.5, 4.5))
 
-        if rec_a > 0.08:
-            div_x = rect.center().x() + 2.0
-            painter.setPen(QPen(QColor(255, 255, 255, int(round(32 * rec_a))), 1.0))
-            painter.drawLine(QPoint(int(round(div_x)), int(round(rect.top() + 5))), QPoint(int(round(div_x)), int(round(rect.bottom() - 5))))
+    def _paint_hover(self, p: QPainter, a: float) -> None:
+        mic, rec = self._hover_rects()
+        # Grow out of the idle capsule: scale the group from the anchor as it fades in.
+        s = 0.72 + 0.28 * a
+        c = self._anchor_local()
+        p.save()
+        p.translate(c)
+        p.scale(s, s)
+        p.translate(-c)
+        p.setOpacity(a)
+        mic_fill = QColor(58, 58, 62, 245) if self._hover_part == "mic" else QColor(0, 0, 0, 240)
+        self._paint_shell(p, mic, 0.36, mic_fill)
+        self._paint_mic_icon(p, mic.center())
+        if self._on_toggle_recording is not None:
+            rec_fill = QColor(58, 58, 62, 245) if self._hover_part == "rec" else QColor(0, 0, 0, 240)
+            self._paint_shell(p, rec, 0.36, rec_fill)
+            p.setPen(QPen(QColor(255, 255, 255, 235), 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(rec.center(), 6.0, 6.0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(239, 68, 68) if self._session_recording else QColor(255, 255, 255, 235))
+            p.drawEllipse(rec.center(), 3.0, 3.0)
+        p.restore()
 
-    def set_audio_level(self, level: float) -> None:
-        self._target_level = max(self._target_level * 0.35, max(0.0, min(1.0, float(level))))
+        # Tooltip pill: "Dictate  Ctrl + Win" with the shortcut in bold.
+        if a > 0.4:
+            ta = (a - 0.4) / 0.6
+            tip = self._tooltip_rect()
+            p.setOpacity(ta)
+            self._paint_shell(p, tip, 0.30, QColor(0, 0, 0, 240))
+            plain, bold = self._tooltip_text()
+            f1 = QFont("Segoe UI", 9)
+            f2 = QFont("Segoe UI", 9, QFont.Weight.Bold)
+            w1 = QFontMetrics(f1).horizontalAdvance(plain)
+            w2 = QFontMetrics(f2).horizontalAdvance(" " + bold) if bold else 0
+            x = tip.center().x() - (w1 + w2) / 2.0
+            p.setPen(QColor(205, 205, 210))
+            p.setFont(f1)
+            p.drawText(QRectF(x, tip.top(), w1 + 1, tip.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, plain)
+            if bold:
+                p.setPen(QColor(255, 255, 255))
+                p.setFont(f2)
+                p.drawText(QRectF(x + w1, tip.top(), w2 + 2, tip.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, " " + bold)
+            p.setOpacity(1.0)
 
-    def set_state(self, state: str, message: str = "", auto_hide_ms: int = 0) -> None:
-        self._hide_timer.stop()
-        self._hiding_after_fade = False
-
-        if state == "fade_out":
-            if self._always_on:
-                state = "idle"
-            else:
-                self._state = state
-                self._fade_and_hide()
-                return
-
-        self._state = state
-
-        if state == "idle":
-            self._anim_timer.stop()
-            self._fade_anim.stop()
-            if not self._always_on:
-                self._waveform.set_mode("idle")
-                self._waveform.hide()
-                self._label.hide()
-                self._record_btn.hide()
-                self.hide()
-                return
-            self.setWindowOpacity(1.0)
-            target_mode = "hover" if self._should_hover_expand() else "idle"
-            target_size = self._HOVER_SIZE if target_mode == "hover" else self._IDLE_SIZE
-            if not self.isVisible():
-                self._morph_anim.stop()
-                self._visual_mode = target_mode
-                self._from_visuals = self._MODE_SPECS[target_mode]
-                self._from_size = target_size
-                self._morph_target_size = target_size
-                self._morph_progress = 1.0
-                self._waveform.set_mode("idle")
-                self._waveform.set_reveal(0.0)
-                self._waveform.hide()
-                self._label.hide()
-                self._layout.setContentsMargins(0, 0, 0, 0)
-                self.setFixedSize(*target_size)
-                if target_mode == "hover" and self._on_toggle_recording is not None:
-                    self._position_record_btn()
-                    self._record_btn.show()
-                else:
-                    self._record_btn.hide()
-                self._reposition()
-                self.show()
-                _apply_noactivate_style(self)
-                self.update()
-            elif (self.width(), self.height()) == target_size and target_mode == "idle":
-                self._morph_anim.stop()
-                self._visual_mode = "idle"
-                self._from_visuals = self._MODE_SPECS["idle"]
-                self._from_size = target_size
-                self._morph_target_size = target_size
-                self._morph_progress = 1.0
-                self._waveform.set_mode("idle")
-                self._waveform.set_reveal(0.0)
-                self._waveform.hide()
-                self._label.hide()
-                self._record_btn.hide()
-                self._layout.setContentsMargins(0, 0, 0, 0)
-                self.setFixedSize(*target_size)
-                self._reposition()
-                self.update()
-            else:
-                self._label.hide()
-                self._record_btn.hide()
-                self._begin_morph(target_mode, target_size, 185, QEasingCurve.Type.OutCubic)
-            return
-
-        self._hover_collapse_timer.stop()
-        self._record_btn.hide()
-        if state in {"listening", "transcribing", "cleaning"}:
-            target_mode = "active"
-            target_size = self._ACTIVE_SIZE
-            self._label.hide()
-            self._waveform.show()
-            self._waveform.set_mode(state)
-            if not self._anim_timer.isActive():
-                self._anim_timer.start()
-        else:
-            # Startup / ready / error compact text capsule
-            target_mode = "text"
-            self._anim_timer.stop()
-            self._waveform.hide()
-            preview = message if len(message) <= 34 else message[:31] + "..."
-            text_color = _ACCENT_RED if state == "error" else _TEXT_PRIMARY
-            self._label.setStyleSheet(f"color: {text_color}; background: transparent;")
-            self._label.setText(preview or ("Done" if state == "done" else "Error"))
-            w = max(118, min(276, self._label.sizeHint().width() + 40))
-            target_size = (w, 40)
-
-        self._fade_anim.stop()
-        if not self.isVisible():
-            self._morph_anim.stop()
-            self._visual_mode = target_mode
-            self._from_visuals = self._MODE_SPECS[target_mode]
-            self._from_size = target_size
-            self._morph_target_size = target_size
-            self._morph_progress = 1.0
-            self._layout.setContentsMargins(12, 6, 12, 6)
-            self._waveform.set_reveal(1.0)
-            if target_mode == "text":
-                self._label.show()
-            self.setFixedSize(*target_size)
-            self._reposition()
-            self.setWindowOpacity(0.0)
-            self.show()
-            _apply_noactivate_style(self)
-            self._fade_anim.setStartValue(0.0)
-            self._fade_anim.setEndValue(1.0)
-            self._fade_anim.start()
-        elif self._always_on:
-            self.setWindowOpacity(1.0)
-            self._begin_morph(target_mode, target_size, 210, QEasingCurve.Type.OutBack)
-        else:
-            self._visual_mode = target_mode
-            self._from_visuals = self._MODE_SPECS[target_mode]
-            self._from_size = target_size
-            self._morph_target_size = target_size
-            self._morph_progress = 1.0
-            self._layout.setContentsMargins(12, 6, 12, 6)
-            self._waveform.set_reveal(1.0)
-            if target_mode == "text":
-                self._label.show()
-            self.setFixedSize(*target_size)
-            self._reposition()
-            self.setWindowOpacity(1.0)
-        self.update()
-
-        if auto_hide_ms > 0:
-            self._hide_timer.start(auto_hide_ms)
-
-    def _follow_active_screen(self) -> None:
-        if not self.isVisible() or self._dragging or self._press_global is not None:
-            return
-        screen = _active_screen()
-        if screen is None or screen.name() == self._screen_name:
-            return
-        # Glide onto the new monitor: reposition, then a quick fade-in so it never "teleports".
-        self._reposition()
-        if self._state in {"idle", "listening", "transcribing", "cleaning"} and not self._hiding_after_fade:
-            self._fade_anim.stop()
-            self._fade_anim.setStartValue(0.0)
-            self._fade_anim.setEndValue(1.0)
-            self.setWindowOpacity(0.0)
-            self._fade_anim.start()
-
-    def _reposition(self) -> None:
-        screen = _active_screen()
-        if not screen:
-            return
-        self._screen_name = screen.name()
-        avail = screen.availableGeometry()
-        if self._custom_bottom_center is not None and not avail.contains(self._custom_bottom_center - QPoint(0, 2)):
-            # A custom spot on another monitor: use the default spot on this one.
-            custom = None
-        else:
-            custom = self._custom_bottom_center
-        expand_t = max(
-            0.0,
-            min(1.0, (self.height() - self._IDLE_SIZE[1]) / max(1, self._ACTIVE_SIZE[1] - self._IDLE_SIZE[1])),
-        )
-        if custom is not None:
-            cx = custom.x()
-            bottom_y = custom.y()
-        else:
-            cx = avail.x() + avail.width() // 2
-            offset_bottom = 6.0 + 6.0 * expand_t if self._always_on else 12.0
-            bottom_y = avail.y() + avail.height() - int(round(offset_bottom))
-        x = max(avail.x() + 4, min(avail.x() + avail.width() - self.width() - 4, cx - self.width() // 2))
-        y = max(avail.y() + 4, min(avail.y() + avail.height() - self.height() - 4, bottom_y - self.height()))
-        self.move(x, y)
+    @staticmethod
+    def _paint_mic_icon(p: QPainter, c: QPointF) -> None:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 240))
+        p.drawRoundedRect(QRectF(c.x() - 2.6, c.y() - 7.0, 5.2, 9.0), 2.6, 2.6)
+        pen = QPen(QColor(255, 255, 255, 240), 1.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawArc(QRectF(c.x() - 5.0, c.y() - 4.5, 10.0, 9.0), 190 * 16, 160 * 16)
+        p.drawLine(QPointF(c.x(), c.y() + 4.6), QPointF(c.x(), c.y() + 7.2))
 
 
 FloatingHudWidget = FlowPillWidget
