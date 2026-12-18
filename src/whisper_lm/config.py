@@ -96,6 +96,11 @@ class AppConfig:
     whisper_language: str = "en"  # "en" (English only) or "auto" (English + Arabic)
     arabic_output_mode: ArabicOutputMode = "arabic_script"
     custom_dictionary: list[str] = field(default_factory=lambda: list(DEFAULT_CUSTOM_DICTIONARY))
+    # Auto dictionary learned from past dictations (and Wispr Flow history when present)
+    auto_dictionary_enabled: bool = True
+    auto_dictionary: list[str] = field(default_factory=list)
+    auto_dictionary_dismissed: list[str] = field(default_factory=list)
+    import_wispr_flow_history: bool = True
 
     # LLM Cleanup (llama.cpp Vulkan)
     llm_cleanup_enabled: bool = True
@@ -106,6 +111,11 @@ class AppConfig:
     llama_device: str = "Vulkan0"
     llama_ctx_size: int = 4096
     llm_timeout_seconds: float = 20.0
+
+    # Speed: transcribe + polish finished sentences while you are still talking
+    streaming_transcription: bool = True
+    streaming_min_chunk_s: float = 5.0
+    streaming_pause_ms: int = 450
 
     # Injection & UX
     launch_at_startup: bool = True
@@ -156,27 +166,47 @@ class AppConfig:
         """Whether bilingual English+Arabic auto-detection is active."""
         return self.whisper_language != "en"
 
-    def build_whisper_prompt(self) -> str:
-        """Build Whisper initial_prompt tuned to English-only or bilingual English+Arabic mode."""
-        terms = [t.strip() for t in self.custom_dictionary if t.strip()]
-        if not self.arabic_enabled:
-            en_terms = [t for t in terms if not _HAS_ARABIC_RE.search(t)]
-            if en_terms:
-                return (
-                    "Accurate English dictation with proper capitalization and punctuation. "
-                    f"Preferred terms: {', '.join(en_terms[:10])}."
-                )
-            return "Accurate English dictation with proper capitalization and punctuation."
+    def dictionary_terms(self, include_auto: bool = True) -> list[str]:
+        """Manual terms first, then learned terms (deduplicated, dismissed ones removed)."""
+        seen: set[str] = set()
+        result: list[str] = []
+        dismissed = {t.strip().lower() for t in self.auto_dictionary_dismissed}
+        sources = [self.custom_dictionary]
+        if include_auto and self.auto_dictionary_enabled:
+            sources.append(self.auto_dictionary)
+        for idx, source in enumerate(sources):
+            for raw in source:
+                term = raw.strip()
+                key = term.lower()
+                if not term or key in seen or (idx > 0 and key in dismissed):
+                    continue
+                seen.add(key)
+                result.append(term)
+        return result
 
-        if self.arabic_output_mode == "arabic_script":
+    def build_whisper_prompt(self, previous_text: str = "") -> str:
+        """Build Whisper initial_prompt tuned to English-only or bilingual English+Arabic mode.
+
+        *previous_text* (the already-transcribed start of the same dictation) is appended so that
+        chunked transcription keeps casing, spelling, and context consistent across chunks.
+        """
+        terms = self.dictionary_terms()
+        if not self.arabic_enabled:
+            terms = [t for t in terms if not _HAS_ARABIC_RE.search(t)]
+            base = "Accurate English dictation with proper capitalization and punctuation."
+            limit = 30
+        elif self.arabic_output_mode == "arabic_script":
             base = (
                 "This is mainly English dictation with occasional formal Modern Standard Arabic "
                 "words written in Arabic script."
             )
-            return f"{base} Preferred terms: {', '.join(terms[:8])}." if terms else base
-
-        base = "This is English dictation with occasional formal Arabic terms written in Latin letters."
-        return f"{base} Preferred terms: {', '.join(terms[:8])}." if terms else base
+            limit = 24
+        else:
+            base = "This is English dictation with occasional formal Arabic terms written in Latin letters."
+            limit = 24
+        prompt = f"{base} Preferred terms: {', '.join(terms[:limit])}." if terms else base
+        tail = " ".join(previous_text.split()[-40:])
+        return f"{prompt} {tail}" if tail else prompt
 
     @classmethod
     def load(cls, path: Path | None = None) -> "AppConfig":

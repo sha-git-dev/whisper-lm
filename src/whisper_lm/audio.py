@@ -207,6 +207,16 @@ class AudioRecorder:
             self._stream = stream
             self._active_rate = open_rate
 
+    def peek(self, start: int = 0) -> tuple[np.ndarray, int]:
+        """Return a copy of native-rate audio captured since sample *start*, plus the native rate."""
+        with self._lock:
+            chunks = list(self._chunks)
+            rate = self._active_rate
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), rate
+        audio = np.concatenate(chunks).astype(np.float32, copy=False)
+        return audio[max(0, start):], rate
+
     def stop(self) -> np.ndarray:
         """Stop capturing and return mono float32 audio at self.sample_rate."""
         with self._lock:

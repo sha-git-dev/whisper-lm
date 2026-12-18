@@ -15,7 +15,7 @@ _HAS_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 
 def build_cleanup_system_prompt(config: AppConfig, context: WindowContext | None = None) -> str:
     """Construct the system prompt guiding dictation cleanup without conversational replies."""
-    terms = [t.strip() for t in config.custom_dictionary if t.strip()]
+    terms = config.dictionary_terms()[:80]
     if not config.arabic_enabled:
         terms = [t for t in terms if not _HAS_ARABIC_RE.search(t)]
     dict_block = ", ".join(terms) if terms else "None"

@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGraphicsOpacityEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -153,6 +154,12 @@ def _fade_in_widget(widget: QWidget, duration: int = 165) -> None:
     anim.finished.connect(_cleanup)
     widget._active_fade_anim = anim
     anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+
+def _active_screen(point: QPoint | None = None):
+    """Screen the user is working on: the one under *point* or the mouse, else the primary."""
+    pos = point if point is not None else QCursor.pos()
+    return QApplication.screenAt(pos) or QApplication.primaryScreen()
 
 
 def _apply_noactivate_style(widget: QWidget) -> None:
@@ -595,6 +602,13 @@ class FlowPillWidget(QWidget):
         self._anim_timer.setInterval(16)
         self._anim_timer.timeout.connect(self._on_anim_tick)
 
+        # Follow the monitor the user is working on (checked cheaply a few times per second).
+        self._screen_name = ""
+        self._follow_timer = QTimer(self)
+        self._follow_timer.setInterval(450)
+        self._follow_timer.timeout.connect(self._follow_active_screen)
+        self._follow_timer.start()
+
         self.state_requested.connect(self.set_state)
         self.level_received.connect(self.set_audio_level)
         self.recording_state_changed.connect(self._set_recording_active)
@@ -797,7 +811,7 @@ class FlowPillWidget(QWidget):
             if (pos - self._press_global).manhattanLength() >= 6:
                 self._dragging = True
                 target = pos - self._drag_offset
-                screen = QApplication.primaryScreen()
+                screen = _active_screen(pos)
                 if screen:
                     avail = screen.availableGeometry()
                     nx = max(avail.x() + 4, min(avail.x() + avail.width() - self.width() - 4, target.x()))
@@ -1047,18 +1061,39 @@ class FlowPillWidget(QWidget):
         if auto_hide_ms > 0:
             self._hide_timer.start(auto_hide_ms)
 
+    def _follow_active_screen(self) -> None:
+        if not self.isVisible() or self._dragging or self._press_global is not None:
+            return
+        screen = _active_screen()
+        if screen is None or screen.name() == self._screen_name:
+            return
+        # Glide onto the new monitor: reposition, then a quick fade-in so it never "teleports".
+        self._reposition()
+        if self._state in {"idle", "listening", "transcribing", "cleaning"} and not self._hiding_after_fade:
+            self._fade_anim.stop()
+            self._fade_anim.setStartValue(0.0)
+            self._fade_anim.setEndValue(1.0)
+            self.setWindowOpacity(0.0)
+            self._fade_anim.start()
+
     def _reposition(self) -> None:
-        screen = QApplication.primaryScreen()
+        screen = _active_screen()
         if not screen:
             return
+        self._screen_name = screen.name()
         avail = screen.availableGeometry()
+        if self._custom_bottom_center is not None and not avail.contains(self._custom_bottom_center - QPoint(0, 2)):
+            # A custom spot on another monitor: use the default spot on this one.
+            custom = None
+        else:
+            custom = self._custom_bottom_center
         expand_t = max(
             0.0,
             min(1.0, (self.height() - self._IDLE_SIZE[1]) / max(1, self._ACTIVE_SIZE[1] - self._IDLE_SIZE[1])),
         )
-        if self._custom_bottom_center is not None:
-            cx = self._custom_bottom_center.x()
-            bottom_y = self._custom_bottom_center.y()
+        if custom is not None:
+            cx = custom.x()
+            bottom_y = custom.y()
         else:
             cx = avail.x() + avail.width() // 2
             offset_bottom = 6.0 + 6.0 * expand_t if self._always_on else 12.0
@@ -1690,6 +1725,7 @@ class FlowHubWindow(QMainWindow):
     open_page_requested = Signal(str)
     update_available = Signal(object, bool)  # (UpdateInfo, prompt_user)
     cloud_status_changed = Signal(str)
+    auto_dictionary_updated = Signal(list)
     quit_requested = Signal()
 
     def __init__(
@@ -1703,6 +1739,7 @@ class FlowHubWindow(QMainWindow):
         on_toggle_meeting_auto: Callable[[bool], None] | None = None,
         on_summarize_meeting: Callable[[str], None] | None = None,
         on_clear_history: Callable[[], None] | None = None,
+        on_relearn_dictionary: Callable[[], None] | None = None,
         on_check_updates: Callable[[], None] | None = None,
         on_install_update: Callable[[Any], None] | None = None,
         on_skip_update: Callable[[str], None] | None = None,
@@ -1719,6 +1756,7 @@ class FlowHubWindow(QMainWindow):
         self._on_toggle_meeting_auto = on_toggle_meeting_auto or (lambda _b: None)
         self._on_summarize_meeting = on_summarize_meeting or (lambda _mid: None)
         self._on_clear_history = on_clear_history or (lambda: None)
+        self._on_relearn_dictionary = on_relearn_dictionary or (lambda: None)
         self._on_check_updates = on_check_updates or (lambda: None)
         self._on_install_update = on_install_update or (lambda _u: None)
         self._on_skip_update = on_skip_update or (lambda _v: None)
@@ -1755,6 +1793,7 @@ class FlowHubWindow(QMainWindow):
         self.open_page_requested.connect(self.open_page)
         self.update_available.connect(self._on_update_available)
         self.cloud_status_changed.connect(self._set_cloud_status)
+        self.auto_dictionary_updated.connect(self._set_auto_dictionary)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -2493,6 +2532,38 @@ class FlowHubWindow(QMainWindow):
         self._dict_list_layout.setContentsMargins(0, 0, 0, 0)
         self._dict_list_layout.setSpacing(0)
         wrap.addWidget(self._dict_card)
+
+        # Learned automatically from what you've said before
+        learned_head = QHBoxLayout()
+        learned_head.setContentsMargins(2, 10, 2, 0)
+        learned_head.setSpacing(10)
+        head_text = QVBoxLayout()
+        head_text.setSpacing(2)
+        learned_title = QLabel("Learned from your dictations")
+        learned_title.setObjectName("SettingTitle")
+        self._auto_dict_desc = QLabel("")
+        self._auto_dict_desc.setObjectName("SettingDesc")
+        self._auto_dict_desc.setWordWrap(True)
+        head_text.addWidget(learned_title)
+        head_text.addWidget(self._auto_dict_desc)
+        self._auto_dict_relearn_btn = QPushButton("Re-learn now")
+        self._auto_dict_relearn_btn.setObjectName("GhostPillBtn")
+        self._auto_dict_relearn_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._auto_dict_relearn_btn.clicked.connect(self._relearn_dictionary_clicked)
+        self._auto_dict_switch = _ToggleSwitch(self.config.auto_dictionary_enabled)
+        self._auto_dict_switch.toggled.connect(self._toggle_auto_dictionary)
+        learned_head.addLayout(head_text, 1)
+        learned_head.addWidget(self._auto_dict_relearn_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        learned_head.addWidget(self._auto_dict_switch, 0, Qt.AlignmentFlag.AlignVCenter)
+        wrap.addLayout(learned_head)
+
+        self._auto_dict_card = QFrame()
+        self._auto_dict_card.setObjectName("Card")
+        self._auto_dict_grid = QGridLayout(self._auto_dict_card)
+        self._auto_dict_grid.setContentsMargins(12, 12, 12, 12)
+        self._auto_dict_grid.setHorizontalSpacing(8)
+        self._auto_dict_grid.setVerticalSpacing(8)
+        wrap.addWidget(self._auto_dict_card)
         wrap.addStretch(1)
         scroll.setWidget(inner)
         outer.addWidget(scroll, 1)
@@ -2841,6 +2912,7 @@ class FlowHubWindow(QMainWindow):
         self._update_cloud_detail_visibility()
         self._set_cloud_status(describe_cloud_target(cfg))
         self._rebuild_dictionary_list()
+        self._rebuild_auto_dictionary()
 
     def _populate_cloud_combo(self) -> None:
         self._cloud_combo.blockSignals(True)
@@ -2998,6 +3070,100 @@ class FlowHubWindow(QMainWindow):
         if getattr(self, "_page_ready", False) and self.isVisible():
             _fade_in_widget(self._dict_card, duration=150)
 
+    def _rebuild_auto_dictionary(self) -> None:
+        while self._auto_dict_grid.count():
+            item = self._auto_dict_grid.takeAt(0)
+            if item and item.widget():
+                item.widget().deleteLater()
+
+        enabled = self.config.auto_dictionary_enabled
+        manual = {t.strip().lower() for t in self.config.custom_dictionary}
+        terms = [t for t in self.config.auto_dictionary if t.strip().lower() not in manual]
+        self._auto_dict_switch.blockSignals(True)
+        self._auto_dict_switch.setChecked(enabled)
+        self._auto_dict_switch.blockSignals(False)
+        self._auto_dict_relearn_btn.setEnabled(enabled)
+        if not enabled:
+            self._auto_dict_desc.setText("Off \u2014 turn on to learn names and terms from what you say")
+        elif terms:
+            self._auto_dict_desc.setText(
+                f"{len(terms)} terms picked up automatically and used for every dictation. "
+                "Pin (+) to keep forever or dismiss (\u00d7) if wrong."
+            )
+        else:
+            self._auto_dict_desc.setText("Names, acronyms and tech terms you use will appear here automatically")
+        self._auto_dict_card.setVisible(enabled and bool(terms))
+        if not enabled:
+            return
+
+        cols = 3
+        for idx, term in enumerate(terms):
+            chip = QFrame()
+            chip.setObjectName("DictChip")
+            chip.setStyleSheet(
+                f"QFrame#DictChip {{ background: {_BG_INPUT}; border: 1px solid {_BORDER}; border-radius: 9px; }}"
+            )
+            cl = QHBoxLayout(chip)
+            cl.setContentsMargins(10, 5, 5, 5)
+            cl.setSpacing(4)
+            lbl = QLabel(_bidi_ltr_display(term))
+            lbl.setStyleSheet(f"color: {_TEXT_PRIMARY}; background: transparent; font-size: 12px;")
+            lbl.setToolTip(term)
+            pin_btn = QPushButton("+")
+            pin_btn.setToolTip("Keep in my dictionary")
+            rm_btn = QPushButton("\u00d7")
+            rm_btn.setToolTip("Not a real term \u2014 don't learn this")
+            for b in (pin_btn, rm_btn):
+                b.setFixedSize(20, 20)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setStyleSheet(
+                    f"QPushButton {{ color: {_TEXT_SECONDARY}; background: transparent; border: none; "
+                    "border-radius: 10px; font-size: 13px; }}"
+                    f"QPushButton:hover {{ color: {_TEXT_PRIMARY}; background: {_BG_CARD_HOVER}; }}"
+                )
+            pin_btn.clicked.connect(lambda _c=False, t=term: self._pin_auto_term(t))
+            rm_btn.clicked.connect(lambda _c=False, t=term: self._dismiss_auto_term(t))
+            cl.addWidget(lbl, 1)
+            cl.addWidget(pin_btn)
+            cl.addWidget(rm_btn)
+            self._auto_dict_grid.addWidget(chip, idx // cols, idx % cols)
+        for c in range(cols):
+            self._auto_dict_grid.setColumnStretch(c, 1)
+
+    def _set_auto_dictionary(self, terms: list) -> None:
+        self.config.auto_dictionary = [str(t) for t in terms]
+        self._auto_dict_relearn_btn.setText("Re-learn now")
+        self._rebuild_auto_dictionary()
+
+    def _relearn_dictionary_clicked(self) -> None:
+        self._auto_dict_relearn_btn.setText("Learning...")
+        self._on_relearn_dictionary()
+
+    def _toggle_auto_dictionary(self, enabled: bool) -> None:
+        updated = replace(self.config, auto_dictionary_enabled=bool(enabled))
+        self.config = updated
+        self._on_save_config(updated)
+        self._rebuild_auto_dictionary()
+
+    def _pin_auto_term(self, term: str) -> None:
+        terms = list(self.config.custom_dictionary)
+        if term not in terms:
+            terms.append(term)
+        self._save_custom_dictionary(terms)
+
+    def _dismiss_auto_term(self, term: str) -> None:
+        dismissed = list(self.config.auto_dictionary_dismissed)
+        if term.lower() not in {d.lower() for d in dismissed}:
+            dismissed.append(term)
+        updated = replace(
+            self.config,
+            auto_dictionary_dismissed=dismissed,
+            auto_dictionary=[t for t in self.config.auto_dictionary if t.lower() != term.lower()],
+        )
+        self.config = updated
+        self._on_save_config(updated)
+        self._rebuild_auto_dictionary()
+
     def _add_dictionary_word(self) -> None:
         term = self._dict_input.text().strip()
         if not term:
@@ -3017,6 +3183,7 @@ class FlowHubWindow(QMainWindow):
         self.config = updated
         self._on_save_config(updated)
         self._rebuild_dictionary_list()
+        self._rebuild_auto_dictionary()
 
     # --- Dictation History ---
 

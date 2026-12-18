@@ -6,6 +6,7 @@ import ctypes
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import re
 import sys
 import threading
 import time
@@ -17,7 +18,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 from whisper_lm.asr import WhisperServerClient
-from whisper_lm.audio import AudioRecorder, float32_to_wav_bytes, prepare_speech_for_asr
+from whisper_lm.audio import AudioRecorder, float32_to_wav_bytes, prepare_speech_for_asr, resample_mono
 from whisper_lm.bootstrap import ensure_assets_downloaded, missing_assets
 from whisper_lm.cleanup import LlmCleanupClient
 from whisper_lm.config import AppConfig, get_data_root, get_project_root, migrate_legacy_data
@@ -25,7 +26,9 @@ from whisper_lm.history import DictationStore
 from whisper_lm.hotkeys import GlobalHotkeyListener
 from whisper_lm.injector import (
     WindowContext,
+    focus_window,
     get_foreground_context,
+    is_window_focused,
     paste_text_at_cursor,
     set_clipboard_text,
 )
@@ -38,6 +41,7 @@ from whisper_lm.meetings import (
 )
 from whisper_lm.servers import ServerManager
 from whisper_lm.sound import play_activation_sound
+from whisper_lm.streaming import LiveChunkTranscriber
 from whisper_lm.startup import sync_windows_startup
 from whisper_lm.sync import CloudSyncManager, SyncResult
 from whisper_lm.ui import (
@@ -55,10 +59,34 @@ from whisper_lm.updater import (
     download_update,
 )
 from whisper_lm.vad import SileroVAD
+from whisper_lm.vocabulary import (
+    build_auto_dictionary,
+    corpus_from_history,
+    load_wispr_flow_corpus,
+    merge_corpora,
+)
 
 _logger = logging.getLogger("whisper_lm")
 _MUTEX_NAME = "Local\\WhisperLMSingleInstanceMutex"
 _IPC_SERVER_NAME = "WhisperLM_InstanceBus"
+_FILLER_RE = re.compile(r"\b(um+|uh+|erm*|ah+|hmm+|uh-huh)\b", re.IGNORECASE)
+_RELEARN_EVERY = 10
+
+
+def needs_llm_cleanup(text: str, arabic_enabled: bool) -> bool:
+    """Short, already-clean phrases skip the LLM round trip entirely (Whisper punctuates them)."""
+    words = text.split()
+    if arabic_enabled or len(words) > 8:
+        return True
+    return bool(_FILLER_RE.search(text))
+
+
+def tidy_short_text(text: str) -> str:
+    """Minimal local polish for short phrases that skip the LLM: capitalize the first letter."""
+    stripped = text.strip()
+    if stripped and stripped[0].islower():
+        stripped = stripped[0].upper() + stripped[1:]
+    return stripped
 
 
 class WhisperLMApp:
@@ -80,6 +108,10 @@ class WhisperLMApp:
         self._tap_seq = 0
         self._tap_timer: threading.Timer | None = None
         self._target_context: WindowContext | None = None
+        self._live: LiveChunkTranscriber | None = None
+        self._dictations_since_learn = 0
+        self._learn_lock = threading.Lock()
+        self._last_detected_language: str | None = None
 
         self.history_store = DictationStore(
             self.config.resolve_data_path(self.config.history_dir, base_dir=self.data_root)
@@ -101,6 +133,7 @@ class WhisperLMApp:
             on_toggle_meeting_auto=self._toggle_meeting_auto,
             on_summarize_meeting=self._summarize_meeting,
             on_clear_history=self._clear_history,
+            on_relearn_dictionary=lambda: self._refresh_auto_dictionary_async(),
             on_check_updates=lambda: self._check_updates_async(interactive=True),
             on_install_update=self._install_update_async,
             on_skip_update=self._skip_update_version,
@@ -220,6 +253,7 @@ class WhisperLMApp:
             label = self.config.hotkey_hold.replace("+", " + ").replace("_", " ").title()
             self.hud.state_requested.emit("done", f"Ready ({label})", 1800)
             self.cloud_sync.trigger_async()
+            self._refresh_auto_dictionary_async()
             if self.config.auto_check_updates:
                 self._check_updates_async(interactive=False)
         except Exception as exc:
@@ -308,6 +342,7 @@ class WhisperLMApp:
             if self.config.activation_sound_enabled:
                 play_activation_sound()
             self.recorder.start()
+            self._start_live_chunks()
             self.tray.status_requested.emit("Listening...", "#34d399")
             self.hud.state_requested.emit("listening", "", 0)
         except Exception:
@@ -319,6 +354,9 @@ class WhisperLMApp:
             self.hud.state_requested.emit("error", "Microphone error", 2000)
 
     def _cancel_recording(self) -> None:
+        live, self._live = self._live, None
+        if live is not None:
+            live.cancel()
         self.recorder.stop()
         with self._lock:
             self._cancel_tap_timer_locked()
@@ -339,69 +377,169 @@ class WhisperLMApp:
         # Capture the last ~60ms PortAudio buffer frame so trailing consonants aren't clipped.
         time.sleep(0.06)
         samples = self.recorder.stop()
+        live, self._live = self._live, None
         threading.Thread(
             target=self._process_audio_worker,
-            args=(samples, context),
+            args=(samples, context, live),
             name="process-dictation",
             daemon=True,
         ).start()
 
-    def _process_audio_worker(self, samples: np.ndarray, context: WindowContext | None) -> None:
+    # --- Live chunked transcription -------------------------------------------------------
+
+    def _start_live_chunks(self) -> None:
+        peek = getattr(self.recorder, "peek", None)
+        if not self.config.streaming_transcription or peek is None:
+            self._live = None
+            return
+        context = self._target_context
+        sr = self.config.sample_rate
+
+        def _to_16k(native: np.ndarray, rate: int) -> np.ndarray:
+            return resample_mono(native, rate, sr)
+
+        def _transcribe(chunk: np.ndarray, previous: str) -> str:
+            return self._transcribe_samples(chunk, previous_text=previous)
+
+        def _clean(text: str) -> str:
+            return self._polish_text(text, context)
+
+        self._live = LiveChunkTranscriber(
+            peek=peek,
+            transcribe=_transcribe,
+            clean=_clean,
+            to_16k=_to_16k,
+            min_chunk_s=self.config.streaming_min_chunk_s,
+            pause_ms=self.config.streaming_pause_ms,
+        )
+        self._live.start()
+
+    def _transcribe_samples(self, samples: np.ndarray, previous_text: str = "") -> str:
+        """Condition, VAD-trim, and transcribe one stretch of 16 kHz audio. Returns raw text or ''."""
+        sr = self.config.sample_rate
+        if samples.size < int(sr * 0.15):
+            return ""
+        speech = prepare_speech_for_asr(samples, sample_rate=sr)
+        if self.config.vad_enabled and self.vad is not None:
+            speech = self.vad.extract_speech(
+                speech,
+                sample_rate=sr,
+                threshold=self.config.vad_threshold,
+                min_speech_ms=self.config.vad_min_speech_ms,
+                padding_ms=self.config.vad_padding_ms,
+            )
+            if speech.size == 0:
+                return ""
+        wav_bytes = float32_to_wav_bytes(speech, sample_rate=sr)
+        prompt = self.config.build_whisper_prompt(previous_text) if previous_text else None
+        res = self.asr.transcribe(wav_bytes, prompt=prompt)
+        self._last_detected_language = res.detected_language
+        return res.text.strip()
+
+    def _polish_text(self, raw_text: str, context: WindowContext | None) -> str:
+        if not raw_text.strip():
+            return ""
+        if not (self.config.llm_cleanup_enabled and self.servers.llama_running):
+            return raw_text.strip()
+        if not needs_llm_cleanup(raw_text, self.config.arabic_enabled):
+            return tidy_short_text(raw_text)
+        return self.cleanup.clean(raw_text, context=context)
+
+    def _deliver_text(self, text: str, context: WindowContext | None) -> str:
+        """Paste into the window dictation started in, refocusing it if the user clicked away.
+
+        If that window is gone or cannot be focused, the text stays on the clipboard instead of
+        being pasted somewhere random or lost. Returns "pasted" or "clipboard".
+        """
+        target = context.hwnd if context else 0
+        if target and not is_window_focused(target) and not focus_window(target):
+            set_clipboard_text(text)
+            return "clipboard"
+        ok = paste_text_at_cursor(
+            text,
+            restore_clipboard=self.config.restore_clipboard,
+            restore_delay_ms=self.config.clipboard_restore_delay_ms,
+        )
+        if not ok:
+            set_clipboard_text(text)
+            return "clipboard"
+        return "pasted"
+
+    def _process_audio_worker(
+        self,
+        samples: np.ndarray,
+        context: WindowContext | None,
+        live: LiveChunkTranscriber | None = None,
+    ) -> None:
+        started = time.monotonic()
         try:
-            if samples.size < int(self.config.sample_rate * 0.15):
+            self._last_detected_language = None
+            raw_parts: list[str] = []
+            cleaned_parts: list[str] = []
+            pending_raw = ""
+            tail = samples
+            if live is not None:
+                self.hud.state_requested.emit("transcribing", "Transcribing...", 0)
+                chunk_res = live.finish()
+                raw_parts = list(chunk_res.raw_parts)
+                cleaned_parts = list(chunk_res.cleaned_parts)
+                pending_raw = chunk_res.pending_raw
+                rate = max(1, int(getattr(self.recorder, "_active_rate", self.config.sample_rate) or self.config.sample_rate))
+                consumed = int(round(chunk_res.consumed_native * self.config.sample_rate / rate))
+                tail = samples[consumed:]
+
+            if not raw_parts and samples.size < int(self.config.sample_rate * 0.15):
                 self.hud.state_requested.emit("idle", "", 0)
                 return
 
-            speech = prepare_speech_for_asr(samples, sample_rate=self.config.sample_rate)
-            if self.config.vad_enabled and self.vad is not None:
-                speech = self.vad.extract_speech(
-                    speech,
-                    sample_rate=self.config.sample_rate,
-                    threshold=self.config.vad_threshold,
-                    min_speech_ms=self.config.vad_min_speech_ms,
-                    padding_ms=self.config.vad_padding_ms,
-                )
-                if speech.size == 0:
-                    self.hud.state_requested.emit("error", "No speech detected", 1100)
-                    return
-
             self.tray.status_requested.emit("Transcribing...", "#A1A1AA")
             self.hud.state_requested.emit("transcribing", "Transcribing...", 0)
-            wav_bytes = float32_to_wav_bytes(speech, sample_rate=self.config.sample_rate)
-            asr_res = self.asr.transcribe(wav_bytes)
-            raw_text = asr_res.text.strip()
+            tail_raw = self._transcribe_samples(tail, previous_text=" ".join(raw_parts))
+            if tail_raw:
+                raw_parts.append(tail_raw)
+                pending_raw = f"{pending_raw} {tail_raw}".strip()
+
+            raw_text = " ".join(raw_parts).strip()
             if not raw_text:
                 self.hud.state_requested.emit("error", "No speech detected", 1100)
                 return
 
-            final_text = raw_text
-            if self.config.llm_cleanup_enabled and self.servers.llama_running:
-                self.tray.status_requested.emit("Polishing...", "#A1A1AA")
-                self.hud.state_requested.emit("cleaning", "Polishing...", 0)
-                final_text = self.cleanup.clean(raw_text, context=context)
+            if pending_raw:
+                if self.config.llm_cleanup_enabled and self.servers.llama_running:
+                    self.tray.status_requested.emit("Polishing...", "#A1A1AA")
+                    self.hud.state_requested.emit("cleaning", "Polishing...", 0)
+                cleaned_parts.append(self._polish_text(pending_raw, context))
+            final_text = " ".join(p.strip() for p in cleaned_parts if p and p.strip())
 
             if not final_text:
                 self.hud.state_requested.emit("idle", "", 0)
                 return
 
-            paste_text_at_cursor(
-                final_text,
-                restore_clipboard=self.config.restore_clipboard,
-                restore_delay_ms=self.config.clipboard_restore_delay_ms,
+            outcome = self._deliver_text(final_text, context)
+            if outcome == "clipboard":
+                self.hud.state_requested.emit("done", "Copied \u2014 press Ctrl+V to paste", 3600)
+            else:
+                self.hud.state_requested.emit("fade_out", "", 0)
+            _logger.info(
+                "Dictation delivered (%s) in %.2fs after release (%d live chunks)",
+                outcome,
+                time.monotonic() - started,
+                max(0, len(raw_parts) - (1 if tail_raw else 0)),
             )
-
-            self.hud.state_requested.emit("fade_out", "", 0)
 
             entry = HistoryEntry(
                 timestamp=current_timestamp(),
                 app_name=context.app_name if context else "",
                 raw_text=raw_text,
                 cleaned_text=final_text,
-                detected_language=asr_res.detected_language,
+                detected_language=self._last_detected_language,
             )
             self.history_store.append(entry)
             self.window.history_added.emit(entry)
             self.cloud_sync.trigger_async()
+            self._dictations_since_learn += 1
+            if self._dictations_since_learn >= _RELEARN_EVERY:
+                self._refresh_auto_dictionary_async()
         except Exception:
             _logger.exception("Dictation processing failed")
             self.hud.state_requested.emit("error", "Transcription error", 2000)
@@ -410,8 +548,48 @@ class WhisperLMApp:
                 self._state = "idle"
             self.tray.status_requested.emit("Ready", "#F5F5F7")
 
+    # --- Auto dictionary ----------------------------------------------------------------
+
+    def _refresh_auto_dictionary_async(self) -> None:
+        threading.Thread(target=self._refresh_auto_dictionary, name="learn-dictionary", daemon=True).start()
+
+    def _refresh_auto_dictionary(self) -> list[str] | None:
+        """Re-learn the personal dictionary from history (and Wispr Flow, if installed)."""
+        if not self._learn_lock.acquire(blocking=False):
+            return None
+        try:
+            self._dictations_since_learn = 0
+            cfg = self.config
+            if not cfg.auto_dictionary_enabled:
+                return None
+            corpus = corpus_from_history(self.history_store.list_all())
+            if cfg.import_wispr_flow_history:
+                corpus = merge_corpora(corpus, load_wispr_flow_corpus())
+            terms = build_auto_dictionary(
+                corpus,
+                manual_terms=cfg.custom_dictionary,
+                dismissed=cfg.auto_dictionary_dismissed,
+            )
+            if terms != list(self.config.auto_dictionary):
+                self.config.auto_dictionary = terms
+                self.config.save(self.data_root / "config.json")
+            self.window.auto_dictionary_updated.emit(list(terms))
+            _logger.info("Auto dictionary learned %d terms from %d texts", len(terms), len(corpus.texts))
+            return terms
+        except Exception:
+            _logger.exception("Auto dictionary learning failed")
+            return None
+        finally:
+            self._learn_lock.release()
+
     def _apply_new_config(self, new_cfg: AppConfig) -> None:
         self.cloud_sync.record_dictionary_diff(self.config.custom_dictionary, new_cfg.custom_dictionary)
+        relearn = (
+            new_cfg.auto_dictionary_enabled != self.config.auto_dictionary_enabled
+            or new_cfg.auto_dictionary_dismissed != self.config.auto_dictionary_dismissed
+            or new_cfg.custom_dictionary != self.config.custom_dictionary
+            or new_cfg.import_wispr_flow_history != self.config.import_wispr_flow_history
+        )
         new_cfg.save(self.data_root / "config.json")
         self.config = new_cfg
         self.cloud_sync.update_config(new_cfg)
@@ -423,6 +601,8 @@ class WhisperLMApp:
         sync_windows_startup(new_cfg.launch_at_startup)
         self.tray.sync_config(new_cfg)
         self.cloud_sync.trigger_async()
+        if relearn and new_cfg.auto_dictionary_enabled:
+            self._refresh_auto_dictionary_async()
         if (
             new_cfg.llm_cleanup_enabled or new_cfg.meeting_cleanup_enabled or new_cfg.meeting_summary_enabled
         ) and not self.servers.llama_running:
