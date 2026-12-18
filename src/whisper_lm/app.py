@@ -73,6 +73,11 @@ _FILLER_RE = re.compile(r"\b(um+|uh+|erm*|ah+|hmm+|uh-huh)\b", re.IGNORECASE)
 _RELEARN_EVERY = 10
 
 
+def hotkey_display_label(hotkey: str) -> str:
+    """'ctrl+win' -> 'Ctrl + Win' for the floating bar tooltip."""
+    return " + ".join(part.replace("_", " ").title() for part in hotkey.split("+") if part)
+
+
 def needs_llm_cleanup(text: str, arabic_enabled: bool) -> bool:
     """Short, already-clean phrases skip the LLM round trip entirely (Whisper punctuates them)."""
     words = text.split()
@@ -122,6 +127,9 @@ class WhisperLMApp:
             on_toggle_recording=self._toggle_manual_meeting,
             on_open_hub=lambda: self.window.open_page("home"),
             on_set_always_on=self._toggle_always_on_pill,
+            dock=self.config.pill_dock,
+            hotkey_label=hotkey_display_label(self.config.hotkey_hold),
+            on_set_dock=self._set_pill_dock,
         )
         self.window = FlowHubWindow(
             config=self.config,
@@ -250,8 +258,7 @@ class WhisperLMApp:
                 self._state = "idle"
             self.tray.status_requested.emit("Ready", "#F5F5F7")
             self.window.runtime_status_changed.emit("Ready", -1)
-            label = self.config.hotkey_hold.replace("+", " + ").replace("_", " ").title()
-            self.hud.state_requested.emit("done", f"Ready ({label})", 1800)
+            self.hud.state_requested.emit("idle", "", 0)
             self.cloud_sync.trigger_async()
             self._refresh_auto_dictionary_async()
             if self.config.auto_check_updates:
@@ -598,6 +605,7 @@ class WhisperLMApp:
         self.meeting_detector.set_enabled(new_cfg.meeting_auto_detect)
         self.hotkeys.update_hotkeys(new_cfg.hotkey_hold, new_cfg.hotkey_toggle)
         self.hud.set_always_on(new_cfg.always_on_pill)
+        self.hud.set_hotkey_label(hotkey_display_label(new_cfg.hotkey_hold))
         sync_windows_startup(new_cfg.launch_at_startup)
         self.tray.sync_config(new_cfg)
         self.cloud_sync.trigger_async()
@@ -824,8 +832,14 @@ class WhisperLMApp:
         self.config.hotkey_hold = hold_key
         self.hotkeys.update_hotkeys(self.config.hotkey_hold, self.config.hotkey_toggle)
         self._persist_config()
-        label = hold_key.replace("+", " + ").replace("_", " ").title()
+        label = hotkey_display_label(hold_key)
+        self.hud.set_hotkey_label(label)
         self.hud.state_requested.emit("done", f"Hold: {label}", 1500)
+
+    def _set_pill_dock(self, dock: str) -> None:
+        self.config.pill_dock = "right" if dock == "right" else "bottom"
+        self.hud.set_dock(self.config.pill_dock)
+        self._persist_config()
 
     @staticmethod
     def _copy_to_clipboard(text: str) -> None:

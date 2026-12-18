@@ -19,144 +19,128 @@ from whisper_lm.ui import (
 )
 
 
-def test_hud_animation_moves_bars_when_listening() -> None:
-    app = QApplication.instance() or QApplication([])
-    del app
+def _settle(hud: FlowPillWidget) -> None:
+    """Jump every running tween to its end so geometry can be asserted."""
+    for tw in hud._tweens:
+        tw.snap(tw.target)
 
+
+def _click(hud: FlowPillWidget, local) -> None:
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    glob = hud.mapToGlobal(local.toPoint())
+    for etype, buttons in (
+        (QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton),
+        (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton),
+    ):
+        ev = QMouseEvent(etype, local, glob.toPointF(), Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier)
+        (hud.mousePressEvent if etype == QEvent.Type.MouseButtonPress else hud.mouseReleaseEvent)(ev)
+
+
+def test_hud_listening_grows_and_bars_follow_voice() -> None:
+    QApplication.instance() or QApplication([])
     hud = FlowPillWidget()
-    hud.set_state("listening", "Listening...", 0)
+    assert (hud._length.value, hud._thick.value) == FlowPillWidget._IDLE_DIMS
+
+    hud.set_state("listening", "", 0)
     assert hud._anim_timer.isActive()
-    assert hud._waveform.isVisibleTo(hud)
-    assert not hud._label.isVisibleTo(hud)
+    # Grows quickly (ease-out ~110 ms) to the active capsule; outline dims while active.
+    assert hud._length.target == FlowPillWidget._ACTIVE_DIMS[0]
+    assert hud._border.target < 0.56
+    _settle(hud)
 
-    before = list(hud._waveform._bars)
+    before = list(hud._bars)
     hud.level_received.emit(0.95)
-    hud._on_anim_tick()
-    hud._on_anim_tick()
-    after = list(hud._waveform._bars)
+    for _ in range(4):
+        hud._on_anim_tick()
+    after = list(hud._bars)
     assert before != after
-    assert max(after) > 0.35
+    # Center bars stretch further than the edge bars.
+    assert after[5] > after[0] and max(after) > 0.35
 
-    hud.set_state("transcribing", "Transcribing...", 0)
-    assert hud._waveform.isVisibleTo(hud)
-    assert not hud._label.isVisibleTo(hud)
+    hud.set_state("transcribing", "", 0)
+    assert hud._length.target == FlowPillWidget._BUSY_DIMS[0]
+    assert hud._busy_a.target == 1.0
 
     hud.set_state("idle", "", 0)
+    _settle(hud)
+    hud._on_anim_tick()
     assert not hud._anim_timer.isActive()
     assert hud.isVisible()
-    assert (hud.width(), hud.height()) == FlowPillWidget._IDLE_SIZE
+    assert (hud._length.value, hud._thick.value) == FlowPillWidget._IDLE_DIMS
     hud.hide()
 
 
-def test_hud_always_on_click_drag_and_toggle() -> None:
-    from PySide6.QtCore import QEvent, QPoint, Qt
-    from PySide6.QtGui import QMouseEvent
-
-    app = QApplication.instance() or QApplication([])
-    del app
-
+def test_hud_click_toggles_dictation_and_always_on() -> None:
+    QApplication.instance() or QApplication([])
     toggles: list[str] = []
     hud = FlowPillWidget(always_on=True, on_toggle_dictate=lambda: toggles.append("toggle"))
     assert hud.isVisible()
-    assert (hud.width(), hud.height()) == FlowPillWidget._IDLE_SIZE
 
-    # Simulated click (press + release with <6px movement) triggers dictation toggle
-    local_pos = hud.rect().center()
-    global_pos = hud.mapToGlobal(local_pos)
-    press = QMouseEvent(
-        QEvent.Type.MouseButtonPress,
-        local_pos.toPointF(),
-        global_pos.toPointF(),
-        Qt.MouseButton.LeftButton,
-        Qt.MouseButton.LeftButton,
-        Qt.KeyboardModifier.NoModifier,
-    )
-    release = QMouseEvent(
-        QEvent.Type.MouseButtonRelease,
-        local_pos.toPointF(),
-        global_pos.toPointF(),
-        Qt.MouseButton.LeftButton,
-        Qt.MouseButton.NoButton,
-        Qt.KeyboardModifier.NoModifier,
-    )
-    hud.mousePressEvent(press)
-    hud.mouseReleaseEvent(release)
+    _click(hud, hud._capsule_rect().center())
     assert toggles == ["toggle"]
 
-    # After fade_out in always-on mode, shrinks smoothly back to idle icon rather than hiding
-    hud.set_state("listening", "", 0)
-    assert hud._morph_anim.endValue() == 1.0
-    hud._morph_anim.setCurrentTime(hud._morph_anim.duration())
-    hud._set_morph_progress(1.0)
-    assert (hud.width(), hud.height()) == FlowPillWidget._ACTIVE_SIZE
-    assert hud._waveform._reveal == 1.0
+    # Clicking empty canvas space does nothing.
+    from PySide6.QtCore import QPointF
+    _click(hud, QPointF(4, 4))
+    assert toggles == ["toggle"]
 
     hud.set_state("fade_out", "", 0)
+    _settle(hud)
     assert hud.isVisible()
-    assert hud._morph_anim.endValue() == 1.0
-    hud._morph_anim.setCurrentTime(hud._morph_anim.duration() // 2)
-    mid_val = float(hud._morph_anim.currentValue())
-    hud._set_morph_progress(mid_val)
-    assert FlowPillWidget._IDLE_SIZE[0] < hud.width() < FlowPillWidget._ACTIVE_SIZE[0]
+    assert (hud._length.value, hud._thick.value) == FlowPillWidget._IDLE_DIMS
 
-    hud._morph_anim.stop()
-    hud._set_morph_progress(1.0)
-    hud._on_morph_finished()
-    assert (hud.width(), hud.height()) == FlowPillWidget._IDLE_SIZE
-
-    # Disabling always-on hides idle icon; re-enabling shows it again
     hud.set_always_on(False)
+    _settle(hud)
+    hud._on_anim_tick()
     assert not hud.isVisible()
     hud.set_always_on(True)
     assert hud.isVisible()
     hud.hide()
 
 
-def test_hud_hover_expands_record_button() -> None:
-    app = QApplication.instance() or QApplication([])
-    del app
-
+def test_hud_hover_shows_mic_record_and_tooltip() -> None:
+    QApplication.instance() or QApplication([])
     dictates: list[str] = []
     recordings: list[str] = []
     hud = FlowPillWidget(
         always_on=True,
+        hotkey_label="Ctrl + Win",
         on_toggle_dictate=lambda: dictates.append("dictate"),
         on_toggle_recording=lambda: recordings.append("record"),
     )
-    assert (hud.width(), hud.height()) == FlowPillWidget._IDLE_SIZE
-    assert not hud._record_btn.isVisibleTo(hud)
+    hud._hovered = True
+    hud._apply_hover()
+    _settle(hud)
+    assert hud._hover_a.value == 1.0
+    assert hud._tooltip_text() == ("Dictate", "Ctrl + Win")
 
-    # Hovering idle bar expands smoothly to reveal the small Record button
-    hud._set_hovered(True)
-    hud._morph_anim.stop()
-    hud._set_morph_progress(1.0)
-    hud._on_morph_finished()
-    assert (hud.width(), hud.height()) == FlowPillWidget._HOVER_SIZE
-    assert hud._record_btn.isVisibleTo(hud)
+    mic, rec = hud._hover_rects()
+    _click(hud, rec.center())
+    assert recordings == ["record"] and dictates == []
+    _click(hud, mic.center())
+    assert dictates == ["dictate"]
 
-    # Clicking the small Record button starts/stops general recording without triggering dictation
-    hud._record_btn.click()
-    assert recordings == ["record"]
-    assert dictates == []
-
+    hud._hover_part = "rec"
     hud.recording_state_changed.emit(True)
-    assert hud._record_btn._recording
-    assert "Stop" in hud._record_btn.toolTip()
+    assert hud._tooltip_text()[0] == "Stop recording"
 
-    # Starting dictation hides Record button and keeps clean active waveform pill
+    # Starting dictation drops the hover controls.
     hud.set_state("listening", "", 0)
-    assert not hud._record_btn.isVisibleTo(hud)
-    hud._morph_anim.stop()
-    hud._set_morph_progress(1.0)
-    assert (hud.width(), hud.height()) == FlowPillWidget._ACTIVE_SIZE
+    _settle(hud)
+    assert hud._hover_a.value == 0.0
+    hud.hide()
 
-    # Finishing dictation without hover returns smoothly to resting idle size
-    hud._hovered = False
-    hud.set_state("fade_out", "", 0)
-    hud._morph_anim.stop()
-    hud._set_morph_progress(1.0)
-    hud._on_morph_finished()
-    assert (hud.width(), hud.height()) == FlowPillWidget._IDLE_SIZE
+
+def test_hud_right_dock_lays_out_vertically() -> None:
+    QApplication.instance() or QApplication([])
+    hud = FlowPillWidget(always_on=True, dock="right")
+    rect = hud._capsule_rect()
+    assert rect.height() > rect.width()  # idle capsule stands upright on the right edge
+    hud.set_dock("bottom")
+    rect = hud._capsule_rect()
+    assert rect.width() > rect.height()
     hud.hide()
 
 

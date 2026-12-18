@@ -120,6 +120,7 @@ class AppConfig:
     # Injection & UX
     launch_at_startup: bool = True
     always_on_pill: bool = True
+    pill_dock: str = "bottom"  # "bottom" (horizontal, centered) | "right" (vertical, right edge)
     activation_sound_enabled: bool = True
     restore_clipboard: bool = True
     clipboard_restore_delay_ms: int = 220
