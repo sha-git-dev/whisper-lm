@@ -92,15 +92,16 @@
     litIndex = (litIndex + 1) % Math.max(1, nodes.length);
   }, 1150);
 
-  // 5. Interactive Live Flow Pill Hero Simulation
-  const heroPill = document.getElementById("heroPill");
-  const pillBars = Array.from(document.querySelectorAll("#heroPill .pill-wave-bar"));
-  const pillLabel = document.getElementById("pillLabel");
+  // 5. Hero demo: replica of the app's floating bar (same envelope + bar math as ui.py)
+  const heroBar = document.getElementById("heroPill");
+  const barEls = Array.from(document.querySelectorAll("#heroPill .wl-b"));
+  const heroTip = document.getElementById("heroTip");
   const editorOut = document.getElementById("heroEditorText");
   const demoBtn = document.getElementById("heroDemoTrigger");
   const statusEl = document.getElementById("stageStatusText");
   const langEnBtn = document.getElementById("stageModeEn");
   const langBiBtn = document.getElementById("stageModeBi");
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const DEMOS = {
     en: {
@@ -115,28 +116,47 @@
     },
   };
 
+  const WEIGHTS = [0.34, 0.48, 0.63, 0.78, 0.92, 1.0, 0.92, 0.78, 0.63, 0.48, 0.34];
+  const BAR_W = 2.4;
+  const BAR_MAX = 15;
+  const barVals = new Array(WEIGHTS.length).fill(0);
+  let level = 0;
+  let levelTarget = 0;
+  let busy = 0;
+  let phase = 0;
+  let rafId = null;
   let activeDemoMode = "en";
   let runningDemo = false;
-  let waveFrameId = null;
 
-  function setIdleBars() {
-    const base = [4, 5, 7, 10, 12, 9, 6, 4];
-    pillBars.forEach((bar, i) => {
-      bar.style.height = `${base[i % base.length]}px`;
-    });
+  function setBarState(state) {
+    if (heroBar) heroBar.dataset.state = state;
+    if (!rafId) rafId = requestAnimationFrame(tickBars);
   }
 
-  function animateListeningWaves() {
-    if (!heroPill || !heroPill.classList.contains("listening")) {
-      waveFrameId = null;
-      return;
-    }
-    const t = performance.now() / 130;
-    pillBars.forEach((bar, i) => {
-      const h = 5 + Math.round((Math.sin(t + i * 0.72) * 0.5 + 0.5) * 15);
-      bar.style.height = `${h}px`;
+  function voice(amount) {
+    levelTarget = Math.max(levelTarget * 0.4, Math.min(1, amount));
+  }
+
+  function tickBars() {
+    const state = heroBar ? heroBar.dataset.state : "idle";
+    phase += 0.16;
+    level += (levelTarget - level) * (levelTarget > level ? 0.55 : 0.2);
+    levelTarget *= 0.86;
+    busy += ((state === "processing" ? 1 : 0) - busy) * 0.25;
+    barEls.forEach((bar, i) => {
+      const w = WEIGHTS[i];
+      const jitter = 0.84 + 0.16 * Math.sin(phase * (1.3 + 0.17 * i) + i * 1.7);
+      const live = Math.min(1, level * 1.7) * w * jitter;
+      const frozen = 0.18 + 0.42 * w;
+      const target = live * (1 - busy) + frozen * busy;
+      barVals[i] += (target - barVals[i]) * (target > barVals[i] ? 0.55 : 0.24);
+      const len = Math.max(BAR_W, barVals[i] * BAR_MAX);
+      const voiced = Math.min(1, Math.max(0, (len - BAR_W * 1.2) / 3));
+      bar.style.height = `${len.toFixed(2)}px`;
+      bar.style.opacity = ((0.42 + 0.58 * voiced) * (1 - 0.5 * busy)).toFixed(3);
     });
-    waveFrameId = requestAnimationFrame(animateListeningWaves);
+    const settled = state === "idle" && level < 0.01 && barVals.every((v) => v < 0.01);
+    rafId = settled ? null : requestAnimationFrame(tickBars);
   }
 
   function sleep(ms) {
@@ -144,47 +164,59 @@
   }
 
   async function runHeroSimulation(withAudio = false) {
-    if (runningDemo || !heroPill || !editorOut) return;
+    if (runningDemo || !heroBar || !editorOut) return;
     runningDemo = true;
     const scenario = DEMOS[activeDemoMode];
     if (withAudio) playPopSound();
+    heroBar.classList.remove("is-hover");
 
     if (demoBtn) demoBtn.textContent = "Listening... (Ctrl + Win)";
-    heroPill.classList.remove("processing", "hover-expanded");
-    heroPill.classList.add("listening");
+    setBarState("listening");
     if (statusEl) statusEl.textContent = `Recording live · ${scenario.langLabel}`;
-    if (!waveFrameId) animateListeningWaves();
 
     const rawWords = scenario.raw.split(" ");
     editorOut.innerHTML = `<span class="muted-raw"></span><span class="editor-caret"></span>`;
     const span = editorOut.querySelector(".muted-raw");
+    await sleep(160);
     for (let i = 0; i < rawWords.length; i++) {
       if (!span) break;
       span.textContent += (i === 0 ? "" : " ") + rawWords[i];
-      await sleep(105);
+      // Each word is a little burst of voice; longer words carry a bit more energy.
+      const energy = 0.5 + Math.min(0.45, rawWords[i].length * 0.05);
+      voice(energy);
+      await sleep(55);
+      voice(energy * 0.8);
+      await sleep(70);
     }
+    await sleep(180);
 
-    heroPill.classList.remove("listening");
-    heroPill.classList.add("processing");
-    if (pillLabel) pillLabel.textContent = "Polishing...";
+    setBarState("processing");
     if (statusEl) statusEl.textContent = "Polishing locally on GPU...";
-    setIdleBars();
-    await sleep(620);
+    await sleep(420);
 
-    heroPill.classList.remove("processing");
+    setBarState("idle");
     if (statusEl) statusEl.textContent = `Pasted at cursor · ${scenario.langLabel}`;
     if (demoBtn) demoBtn.textContent = "Replay Ctrl + Win Demo";
 
     editorOut.innerHTML = `<span class="clean-text"></span><span class="editor-caret"></span>`;
     const cleanEl = editorOut.querySelector(".clean-text");
-    const chars = Array.from(scenario.clean);
-    for (let i = 0; i < chars.length; i++) {
-      if (!cleanEl) break;
-      cleanEl.textContent += chars[i];
-      if (i % 3 === 0) await sleep(18);
+    if (cleanEl && reduceMotion) {
+      cleanEl.textContent = scenario.clean;
+    } else {
+      const chars = Array.from(scenario.clean);
+      for (let i = 0; i < chars.length; i++) {
+        if (!cleanEl) break;
+        cleanEl.textContent += chars[i];
+        if (i % 3 === 0) await sleep(18);
+      }
     }
-
     runningDemo = false;
+  }
+
+  function hintHoverControls() {
+    if (!heroBar || runningDemo) return;
+    heroBar.classList.add("is-hover");
+    setTimeout(() => heroBar.classList.remove("is-hover"), 1800);
   }
 
   if (langEnBtn && langBiBtn) {
@@ -202,19 +234,44 @@
     });
   }
 
-  if (demoBtn) {
-    demoBtn.addEventListener("click", () => runHeroSimulation(true));
-  }
-  const pillRecBtn = document.getElementById("pillRecBtn");
-  if (pillRecBtn) {
-    pillRecBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      runHeroSimulation(true);
+  if (demoBtn) demoBtn.addEventListener("click", () => runHeroSimulation(true));
+  ["heroCapsule", "heroMic"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("click", () => runHeroSimulation(true));
+  });
+  const heroRec = document.getElementById("heroRec");
+  if (heroRec && heroTip && heroBar) {
+    heroRec.addEventListener("mouseenter", () => {
+      heroBar.classList.add("tip-rec");
+      heroTip.innerHTML = "Record meeting";
+    });
+    heroRec.addEventListener("mouseleave", () => {
+      heroBar.classList.remove("tip-rec");
+      heroTip.innerHTML = "Dictate <b>Ctrl + Win</b>";
+    });
+    heroRec.addEventListener("click", () => {
+      playPopSound();
+      if (statusEl) statusEl.textContent = "Meeting recording starts from the bar in the app";
     });
   }
 
-  // Trigger initial clean animation once Hero enters viewport
-  setTimeout(() => runHeroSimulation(false), 650);
+  // Play once when the stage first scrolls into view, then show the hover controls briefly.
+  const stage = document.querySelector(".hero-stage");
+  if (stage) {
+    const stageObs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          stageObs.disconnect();
+          setTimeout(async () => {
+            await runHeroSimulation(false);
+            setTimeout(hintHoverControls, 900);
+          }, 500);
+        }
+      },
+      { threshold: 0.45 }
+    );
+    stageObs.observe(stage);
+  }
 
   // 6. Hotkey & Pop Preview Card
   const keyCtrl = document.getElementById("demoKeyCtrl");
@@ -345,7 +402,8 @@
         const sizeMb = (primaryAsset.size / (1024 * 1024)).toFixed(1);
         const kindLabel = exeAsset ? "Windows x64 Installer (.exe)" : "Portable x64 Zip";
         const totalDownloads = (exeAsset ? exeAsset.download_count : 0) + (zipAsset ? zipAsset.download_count : 0);
-        metaEl.textContent = `${release.tag_name} · ${kindLabel} (${sizeMb} MB) · ${totalDownloads} downloads`;
+        const dl = totalDownloads >= 100 ? ` · ${totalDownloads.toLocaleString()} downloads` : "";
+        metaEl.textContent = `${release.tag_name} · ${kindLabel} (${sizeMb} MB)${dl}`;
       }
     } catch (_) {
       // Keeps valid fallback direct download link cleanly
