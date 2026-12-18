@@ -32,6 +32,8 @@ VK_RWIN = 0x5C
 VK_V = 0x56
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+SW_RESTORE = 9
+GA_ROOT = 2
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 
 
@@ -104,6 +106,23 @@ user32.GetClipboardData.restype = wintypes.HANDLE
 user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
 user32.SetClipboardData.restype = wintypes.HANDLE
 
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.BringWindowToTop.argtypes = [wintypes.HWND]
+user32.BringWindowToTop.restype = wintypes.BOOL
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+user32.AttachThreadInput.restype = wintypes.BOOL
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+kernel32.GetCurrentThreadId.argtypes = []
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -162,6 +181,58 @@ def get_foreground_context() -> WindowContext:
                 kernel32.CloseHandle(proc)
 
     return WindowContext(hwnd=int(hwnd), app_name=app_name, window_title=title)
+
+
+def _root_window(hwnd: int) -> int:
+    if not hwnd:
+        return 0
+    root = user32.GetAncestor(hwnd, GA_ROOT)
+    return int(root) if root else int(hwnd)
+
+
+def is_window_focused(hwnd: int) -> bool:
+    """Whether *hwnd* (or its top-level root) is the current foreground window."""
+    if not hwnd:
+        return False
+    fg = user32.GetForegroundWindow()
+    return bool(fg) and _root_window(int(fg)) == _root_window(int(hwnd))
+
+
+def focus_window(hwnd: int, settle_s: float = 0.06) -> bool:
+    """Bring *hwnd* back to the foreground so a paste lands where dictation started.
+
+    Windows only lets the foreground thread change focus, so we briefly attach our input queue to
+    the current foreground thread and the target thread. Returns True when the window is in front.
+    """
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+    if is_window_focused(hwnd):
+        return True
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+
+    cur_tid = kernel32.GetCurrentThreadId()
+    fg = user32.GetForegroundWindow()
+    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
+    attached: list[int] = []
+    try:
+        for tid in {fg_tid, tgt_tid}:
+            if tid and tid != cur_tid and user32.AttachThreadInput(cur_tid, tid, True):
+                attached.append(tid)
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        for tid in attached:
+            user32.AttachThreadInput(cur_tid, tid, False)
+
+    deadline = time.monotonic() + max(0.0, settle_s) + 0.25
+    while time.monotonic() < deadline:
+        if is_window_focused(hwnd):
+            time.sleep(settle_s)  # let the app restore its own caret/focused control
+            return True
+        time.sleep(0.015)
+    return is_window_focused(hwnd)
 
 
 def _open_clipboard_with_retry(retries: int = 10, delay_s: float = 0.015) -> bool:
