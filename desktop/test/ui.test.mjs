@@ -91,6 +91,7 @@ async function setup(t, opts = {}) {
   w.command = async (name, args) => {
     calls.push([name, args]);
     if (name === "hardware") return hw;
+    if (name === "permissions") return opts.permissions || null;
     if (name === "download") hw.ready.push(args.id);
     if (name === "import_wav" || name === "finish") {
       return { seconds: 9, hasVideo: !!opts.hasVideo };
@@ -138,7 +139,10 @@ async function setup(t, opts = {}) {
         },
       ];
     }
-    if (name === "transcribe") return opts.transcript || "Hello WhisperLM world";
+    if (name === "transcribe") {
+      if (opts.transcribe) return opts.transcribe();
+      return opts.transcript || "Hello WhisperLM world";
+    }
     if (name === "edit_text") {
       return args.summary
         ? "Overview\nTeam aligned on Rust release."
@@ -442,4 +446,105 @@ test("auto-upgrades legacy CPU small selection to Vulkan GPU and warms servers",
     "Should pre-warm Vulkan GPU server on startup",
   );
   assert.match(w.document.body.textContent, /AMD Radeon RX 9070 XT/);
+});
+
+test("macOS: permissions, shortcut names, call sound and the text model", async (t) => {
+  const permissions = { microphone: "ask", accessibility: false, screen: false };
+  const hw = {
+    platform: "macos",
+    arch: "aarch64",
+    free: 100e9,
+    ram: 16 * 2 ** 30,
+    cores: 8,
+    ready: ["small"],
+    engines: {
+      vulkan: false,
+      qwen: false,
+      qwenEngine: true,
+      ffmpeg: false,
+      screenVideo: true,
+      metal: true,
+      gpuName: "Apple M2",
+    },
+    models: [
+      { id: "small", name: "Whisper Small", file: "ggml-small.bin", ram: 8, bytes: 487601967 },
+    ],
+    textModel: { id: "qwen", name: "Qwen 3 4B", file: "qwen.gguf", ram: 8, bytes: 2497281120 },
+    textReady: false,
+  };
+  const { w, calls, click, emit } = await setup(t, {
+    hw,
+    permissions,
+    storage: { model: "small" },
+  });
+  const text = () => w.document.body.textContent;
+  const last = (name) => calls.filter(([n]) => n === name).at(-1)?.[1];
+
+  assert.equal(last("configure_hotkeys").holdHotkey, "ctrl+cmd");
+  await click("Home");
+  assert.match(text(), /Control.*Command/);
+  assert.match(text(), /Apple M2/);
+  assert.match(text(), /What your Mac needs to allow/);
+  await click("Allow");
+  assert.equal(last("request_permission").kind, "microphone");
+
+  // Another app's shortcut that starts with the same keys throws the recording away.
+  await emit("hold", true);
+  await emit("hold-cancel");
+  assert.ok(calls.some(([n]) => n === "discard"));
+  assert.ok(!calls.some(([n]) => n === "transcribe"));
+
+  await click("Meetings");
+  assert.match(text(), /Include system audio/);
+  assert.doesNotMatch(text(), /install FFmpeg/);
+
+  await click("Settings");
+  assert.match(text(), /2\.5 GB download/);
+  await click("Download");
+  assert.equal(last("download").id, "qwen");
+});
+
+test("a failed or stuck dictation says so", async (t) => {
+  let answer = () => Promise.reject("The speech engine stopped.");
+  const hw = {
+    platform: "windows", arch: "x86_64", free: 300e9, ram: 16 * 2 ** 30, cores: 8, ready: ["tiny"],
+    engines: { vulkan: false, vulkanLarge: false, qwen: false, ffmpeg: true },
+    devices: [], drives: [], legacyAvailable: false,
+    models: [{ id: "tiny", name: "Whisper Tiny", file: "ggml-tiny.bin", note: "", ram: 4, bytes: 1 }],
+  };
+  const { w, emit, calls } = await setup(t, {
+    storage: { model: "tiny" },
+    hw,
+    transcribe: () => answer(),
+  });
+  const bar = () => calls.filter(([n]) => n === "dock_state").at(-1)[1].state;
+  const banner = () => w.document.querySelector(".error")?.textContent || "";
+  const dictate = async () => {
+    await emit("dock-action", "dictate");
+    await emit("dock-action", "dictate");
+  };
+  await wait(60);
+
+  await dictate();
+  assert.equal(bar().status, "error");
+  assert.equal(bar().message, "Something went wrong");
+  assert.match(banner(), /Something went wrong\. The speech engine stopped\./);
+
+  // Trying again works, and tells the app how fast this model is.
+  answer = async () => "All good now";
+  const retry = [...w.document.querySelectorAll("button")].find((b) => /^Try again/.test(b.textContent.trim()));
+  retry.click();
+  await wait(60);
+  assert.equal(banner(), "");
+
+  // From here on the window's clock runs 20 times faster.
+  const clock = w.setTimeout.bind(w);
+  w.setTimeout = (fn, ms, ...rest) => clock(fn, (ms || 0) / 20, ...rest);
+  answer = () => new Promise(() => {});
+  await dictate();
+  for (let i = 0; i < 100 && bar().status !== "error"; i++) await wait(20);
+  const said = calls.filter(([n]) => n === "dock_state").map(([, a]) => a.state.message);
+  assert.ok(said.includes("Still working…"), said.join(", "));
+  assert.equal(said.at(-1), "Something went wrong");
+  assert.match(banner(), /still here, so you can try again/);
 });

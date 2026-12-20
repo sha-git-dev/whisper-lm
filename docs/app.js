@@ -438,4 +438,15 @@
     }
   }
   hydrateReleaseLinks();
+
+  // A link to one answer in the FAQ also opens it.
+  function openLinkedAnswer() {
+    const answer = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+    if (answer instanceof HTMLDetailsElement) {
+      answer.open = true;
+      answer.scrollIntoView({ block: "center" });
+    }
+  }
+  addEventListener("hashchange", openLinkedAnswer);
+  openLinkedAnswer();
 })();

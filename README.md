@@ -6,11 +6,11 @@ Private, GPU-accelerated Windows voice dictation, automatic meeting recording, m
 
 - **Watch it work, 49 seconds with sound:** https://sharif-git-dev.github.io/whisper-lm/#film
 - **Website & Download:** https://sharif-git-dev.github.io/whisper-lm/
-- **New, built in Rust (preview):** https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.4
+- **New, built in Rust, for Windows, Mac and Linux (preview):** https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.5
 - **Latest Windows Release:** https://github.com/sharif-git-dev/whisper-lm/releases/latest
 
 ## The Rust version
-The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface). Its code is in [`desktop/`](desktop), and you can [download the preview](https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.4). It installs next to the current version and leaves its data alone.
+The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface). Its code is in [`desktop/`](desktop), and you can download the preview for [Windows](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Preview-Setup.exe), [Mac with an Apple chip](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Mac-Apple-chip.dmg) [Mac with an Intel chip](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Mac-Intel.dmg), [Ubuntu and Debian](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Linux.deb) or [other Linux systems](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Linux.AppImage). It installs next to the current version and leaves its data alone.
 
 ![The Rust preview in its Glass design](docs/rust/glass.webp)
 
@@ -18,10 +18,15 @@ The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface
 - **Record a screen or one app:** every screen and open window is shown with a live preview before you start.
 - **Meetings play inside the app:** video, sound wave, transcript and summary on one page.
 - **Dictionary suggestions** with a plain yes or no.
-- **Works without a graphics card:** a 4.6 MB app plus a speech model from 78 MB to 1.6 GB. If the current WhisperLM is installed, the preview uses its Vulkan engine.
+- **Works without a graphics card:** a small app plus a speech model from 78 MB to 1.6 GB. If the current WhisperLM is installed, the preview uses its Vulkan engine. On Macs with an Apple chip it uses the built-in graphics through Metal.
+- **Tells you when it fails:** if a dictation doesn't come through, the bar says so within seconds and keeps the recording so you can try again.
 - **Your choice of engine:** local Whisper, or your own key for Gemini, OpenAI, Groq, Deepgram or any OpenAI-compatible service. Nothing is uploaded until you approve it.
 
-Not in the preview yet: automatic call detection, speaker labels, live transcription while you talk, and in-app updates. It's built for Windows. The macOS build is set up but hasn't been tested.
+Not in the preview yet: automatic call detection, speaker labels, live transcription while you talk, and in-app updates.
+
+**On a Mac** (macOS 13 or newer): the Mac version is new. It has been tested on GitHub's Mac computers, but not yet with a real microphone on someone's own Mac. It isn't signed by Apple, so the first time you open it, go to **System Settings > Privacy & Security** and click **Open Anyway**. The app then asks for the microphone, for Accessibility (so it can type for you), and for screen recording if you record calls. Hold **Control + Command** to talk.
+
+**On Linux** (Ubuntu 22.04, Debian 12 or newer, 64-bit, processor from about 2014 or later): hold **Ctrl + Super** to talk. It has been tested on a GitHub computer with an X11 desktop. On Wayland, which many new systems use, apps can't listen for keys, so the app gives you a command to put on a shortcut in your system settings. After you stop, press **Ctrl + V** if the text doesn't appear by itself. Screen video works on X11 only and needs FFmpeg.
 
 ## Key Features (current version)
 - **Push-to-Talk & Hands-Free (`Ctrl + Win`):** Hold `Ctrl + Win` anywhere on Windows to dictate immediately with a crisp activation pop cue, or double-tap `Ctrl + Win` to stay hands-free until tapped again.

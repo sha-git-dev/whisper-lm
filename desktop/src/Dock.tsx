@@ -88,6 +88,7 @@ export function Dock() {
   const isText =
     status === "done" ||
     status === "error" ||
+    status === "slow" ||
     status === "review" ||
     status === "setup" ||
     status === "loading";
@@ -168,6 +169,19 @@ export function Dock() {
     };
   }, [isListening, isBusy]);
 
+  // macOS gives no hover events to a window that never takes the focus, so the app reports the cursor itself.
+  const hoverRef = useRef<(part: string) => void>(() => {});
+  useEffect(() => {
+    const sub = listen<string>("dock-hover", (e) => hoverRef.current(e.payload));
+    return () => {
+      sub.then((off) => off());
+    };
+  }, []);
+  hoverRef.current = (part) => {
+    if (part === "mic" || part === "rec") setHoverPart(part);
+    scheduleHover(!!part);
+  };
+
   const scheduleHover = (next: boolean) => {
     if (!isIdle || dragRef.current?.dragging) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
@@ -227,7 +241,7 @@ export function Dock() {
     e.stopPropagation();
     if (d.part === "rec") {
       dockAction("meeting");
-    } else if (status === "review" || status === "setup" || status === "loading") {
+    } else if (status === "review" || status === "error" || status === "setup" || status === "loading") {
       dockAction("open");
     } else if (isListening && state.meetingActive) {
       dockAction("meeting");
@@ -253,7 +267,7 @@ export function Dock() {
           : status === "loading"
             ? "Warming GPU…"
             : status === "error"
-              ? "Error"
+              ? "Something went wrong"
               : "");
 
   const tipPlain =

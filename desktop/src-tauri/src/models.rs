@@ -61,15 +61,36 @@ const MODELS: [Model; 4] = [
     },
 ];
 
+/// The text model behind clean-up and summaries on your own computer.
+pub const TEXT_MODEL: Model = Model {
+    id: "qwen",
+    name: "Qwen 3 4B",
+    file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    note: "Tidies up dictations and writes meeting summaries, offline",
+    bytes: 2497281120,
+    ram: 8,
+    hash: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+};
+
+fn source(m: Model) -> String {
+    let repo = if m.id == TEXT_MODEL.id {
+        "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+    } else {
+        "ggerganov/whisper.cpp"
+    };
+    format!("https://huggingface.co/{repo}/resolve/main/{}", m.file)
+}
+
 fn model(id: &str) -> Result<Model> {
     MODELS
         .iter()
+        .chain([&TEXT_MODEL])
         .copied()
         .find(|m| m.id == id)
         .ok_or_else(|| "Unknown local Whisper model.".into())
 }
 
-fn path(dir: &Path, m: Model) -> PathBuf {
+pub fn path(dir: &Path, m: Model) -> PathBuf {
     dir.join(m.file)
 }
 
@@ -78,7 +99,7 @@ pub fn installed_model_path(dir: &Path, id: &str) -> Option<PathBuf> {
     installed(dir, m).then(|| path(dir, m))
 }
 
-fn installed(dir: &Path, m: Model) -> bool {
+pub fn installed(dir: &Path, m: Model) -> bool {
     path(dir, m)
         .metadata()
         .is_ok_and(|meta| meta.len() == m.bytes)
@@ -134,6 +155,8 @@ pub async fn hardware(app: AppHandle) -> Result<serde_json::Value> {
             "drives": crate::sync::detect_drives(),
             "legacyAvailable": crate::sync::legacy_data_available(),
             "models": MODELS,
+            "textModel": TEXT_MODEL,
+            "textReady": installed(&dir, TEXT_MODEL),
             "ready": ready,
         }))
     })
@@ -198,14 +221,11 @@ pub async fn download(app: AppHandle, id: String) -> Result<()> {
         let dest = path(&dir, m);
         let tmp = dest.with_extension("part");
         let response = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(1800))
+            .timeout(Duration::from_secs(4 * 3600))
             .https_only(true)
             .build()
             .map_err(err)?
-            .get(format!(
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}",
-                m.file
-            ))
+            .get(source(m))
             .send()
             .and_then(|r| r.error_for_status())
             .map_err(|_| "Model download failed. Check your connection and try again.")?;
@@ -225,6 +245,9 @@ pub async fn download(app: AppHandle, id: String) -> Result<()> {
 #[tauri::command]
 pub fn delete_model(app: AppHandle, id: String) -> Result<()> {
     let m = model(&id)?;
+    if m.id == TEXT_MODEL.id {
+        crate::servers::stop_all();
+    }
     if let Ok(mut guard) = CACHE.lock() {
         if guard.as_ref().is_some_and(|(name, _)| *name == id) {
             *guard = None;
@@ -266,6 +289,37 @@ fn save(mut source: impl Read, tmp: &Path, m: Model, progress: impl Fn(u64)) -> 
 
 static CACHE: Mutex<Option<(String, WhisperContext)>> = Mutex::new(None);
 
+/// Apple's chips have the memory and the graphics part for it. Older Intel Macs and the Windows build use the processor.
+pub const METAL: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+fn load(slot: &mut Option<(String, WhisperContext)>, dir: &Path, m: Model) -> Result<()> {
+    if slot.as_ref().is_some_and(|(name, _)| name == m.id) {
+        return Ok(());
+    }
+    *slot = None;
+    let mut opts = WhisperContextParameters::default();
+    opts.use_gpu(METAL);
+    let ctx = WhisperContext::new_with_params(path(dir, m), opts).map_err(err)?;
+    *slot = Some((m.id.to_string(), ctx));
+    Ok(())
+}
+
+/// Loads the model before the first dictation, so that one isn't slower than the rest.
+#[cfg(not(windows))]
+pub fn warm(dir: &Path, id: &str) {
+    let Ok(m) = model(id) else { return };
+    if m.id == TEXT_MODEL.id || !installed(dir, m) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if !crate::linux::processor_ok() {
+        return;
+    }
+    if let Ok(mut guard) = CACHE.lock() {
+        let _ = load(&mut guard, dir, m);
+    }
+}
+
 pub fn local(
     dir: &Path,
     id: &str,
@@ -290,14 +344,12 @@ pub fn local(
         }
     }
 
-    let mut guard = CACHE.lock().map_err(err)?;
-    if guard.as_ref().is_none_or(|(name, _)| name != id) {
-        *guard = None;
-        let mut opts = WhisperContextParameters::default();
-        opts.use_gpu(false);
-        let ctx = WhisperContext::new_with_params(&model_file, opts).map_err(err)?;
-        *guard = Some((id.to_string(), ctx));
+    #[cfg(target_os = "linux")]
+    if !crate::linux::processor_ok() {
+        return Err("This computer's processor is too old for the built-in speech models (it needs AVX2). You can still use your own API key under Settings.".into());
     }
+    let mut guard = CACHE.lock().map_err(err)?;
+    load(&mut guard, dir, m)?;
     let mut state = guard.as_ref().unwrap().1.create_state().map_err(err)?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_n_threads(threads().clamp(1, 8) as i32);
@@ -322,6 +374,8 @@ mod tests {
     #[test]
     fn reject_unknown_and_partial() {
         assert!(model("../config").is_err());
+        assert!(source(model("qwen").unwrap()).contains("Qwen3-4B-Instruct-2507-Q4_K_M.gguf"));
+        assert!(source(model("tiny").unwrap()).ends_with("whisper.cpp/resolve/main/ggml-tiny.bin"));
         let tmp = std::env::temp_dir().join(format!("wl-{}.part", std::process::id()));
         assert!(save(&b"bad"[..], &tmp, MODELS[0], |_| {}).is_err());
         fs::remove_file(tmp).unwrap();

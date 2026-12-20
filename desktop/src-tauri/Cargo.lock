@@ -5031,13 +5031,16 @@ dependencies = [
 
 [[package]]
 name = "whisperlm-desktop"
-version = "0.3.0-preview.4"
+version = "0.3.0-preview.5"
 dependencies = [
  "arboard",
+ "block2",
  "cpal",
  "enigo",
  "fs2",
+ "gtk",
  "hound",
+ "objc2",
  "reqwest 0.12.28",
  "rfd",
  "rubato",
@@ -5050,6 +5053,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tempfile",
  "whisper-rs",
+ "x11rb",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
 use crate::{err, Result};
+#[cfg(target_os = "windows")]
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use std::{thread, time::Duration};
 use tauri::{AppHandle, Emitter};
@@ -7,6 +8,24 @@ pub fn paste_text_at_cursor(text: &str, restore_clipboard: bool) -> Result<()> {
     if text.is_empty() {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    {
+        let previous = restore_clipboard.then(crate::linux::copied).flatten();
+        crate::linux::copy(text)?;
+        thread::sleep(Duration::from_millis(35));
+        crate::linux::press_paste()?;
+        if let Some(prev) = previous {
+            thread::sleep(Duration::from_millis(450));
+            let _ = crate::linux::copy(&prev);
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    paste_with_clipboard(text, restore_clipboard)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn paste_with_clipboard(text: &str, restore_clipboard: bool) -> Result<()> {
     let mut clipboard = arboard::Clipboard::new().map_err(err)?;
     let previous = if restore_clipboard {
         clipboard.get_text().ok()
@@ -16,25 +35,35 @@ pub fn paste_text_at_cursor(text: &str, restore_clipboard: bool) -> Result<()> {
     clipboard.set_text(text.to_owned()).map_err(err)?;
     thread::sleep(Duration::from_millis(35));
 
-    #[cfg(target_os = "windows")]
+    #[cfg(target_os = "macos")]
+    {
+        if !crate::mac::can_type() {
+            crate::mac::request("accessibility");
+            return Err("Your text is copied: press Command + V to paste it. To let WhisperLM paste by itself, turn it on in System Settings > Privacy & Security > Accessibility.".into());
+        }
+        crate::mac::press_paste()?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    press_paste()?;
+
+    if let Some(prev) = previous {
+        thread::sleep(Duration::from_millis(if cfg!(target_os = "macos") { 450 } else { 240 }));
+        let _ = clipboard.set_text(prev);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn press_paste() -> Result<()> {
     win32::release_active_modifiers();
 
     let mut enigo = Enigo::new(&Settings::default()).map_err(err)?;
-    #[cfg(target_os = "macos")]
-    let modifier = Key::Meta;
-    #[cfg(not(target_os = "macos"))]
     let modifier = Key::Control;
 
     enigo.key(modifier, Direction::Press).map_err(err)?;
     let v_res = enigo.key(Key::Unicode('v'), Direction::Click);
     let _ = enigo.key(modifier, Direction::Release);
-    v_res.map_err(err)?;
-
-    if let Some(prev) = previous {
-        thread::sleep(Duration::from_millis(240));
-        let _ = clipboard.set_text(prev);
-    }
-    Ok(())
+    v_res.map_err(err)
 }
 
 #[cfg(target_os = "windows")]
@@ -575,7 +604,11 @@ mod unix {
     pub fn configure(app: AppHandle, hold_hotkey: &str, toggle_hotkey: &str) -> Result<()> {
         let manager = app.global_shortcut();
         let _ = manager.unregister_all();
-        if let Some(hold_key) = map_shortcut(hold_hotkey) {
+        #[cfg(target_os = "macos")]
+        let watched = crate::mac::watch_hold(app.clone(), hold_hotkey);
+        #[cfg(target_os = "linux")]
+        let watched = crate::linux::watch_hold(app.clone(), hold_hotkey);
+        if let Some(hold_key) = map_shortcut(hold_hotkey).filter(|_| !watched) {
             manager
                 .on_shortcut(hold_key.as_str(), move |app, _, event| {
                     let pressed = event.state == ShortcutState::Pressed;

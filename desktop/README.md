@@ -1,14 +1,15 @@
 # WhisperLM Preview (Rust + Tauri)
 
-A fast, local-first Rust and Tauri desktop edition of WhisperLM for **Windows** and **macOS**. It runs completely isolated from the legacy Windows Qt installation (`app.whisperlm.preview` data directory), so your existing installation and library remain untouched.
+A fast, local-first Rust and Tauri desktop edition of WhisperLM for **Windows**, **macOS** and **Linux**. It runs completely isolated from the legacy Windows Qt installation (`app.whisperlm.preview` data directory), so your existing installation and library remain untouched.
 
 ## System requirements before downloading
 
 | Target | What you need | Notes |
 | --- | --- | --- |
 | **Windows** | Windows 10 or 11 x64, WebView2, Microsoft Visual C++ x64 runtime (`MSVCP140.dll`), microphone | Built and tested on Windows x64; auto-detects installed WhisperLM Vulkan GPU & Qwen 3 4B engines |
-| **macOS** | macOS 12+ (Apple Silicon `arm64` or Intel `x86_64`), Microphone & Accessibility permissions | Native build jobs configured for both Apple Silicon and Intel Macs |
-| **Media import** | PCM/float WAV (8–192 kHz, 1–8 ch, up to 30 min) natively; MP4, WebM, MKV, MP3, M4A, OGG with FFmpeg | Screen video recording for meetings also uses FFmpeg if installed |
+| **macOS** | macOS 13+ (Apple Silicon `arm64` or Intel `x86_64`), Microphone & Accessibility permissions, Screen Recording for calls | Built and tested on GitHub's macOS 15 machines for both chips. Not signed by Apple: allow it once under System Settings > Privacy & Security |
+| **Linux** | x86_64 with AVX2, glibc 2.35+ (Ubuntu 22.04, Debian 12), WebKitGTK 4.1, PulseAudio or PipeWire | `.deb` and `.AppImage`, tested on X11. On Wayland, bind a desktop shortcut to `whisperlm-desktop --toggle`; no screen video there yet |
+| **Media import** | PCM/float WAV (8–192 kHz, 1–8 ch, up to 30 min) natively; MP4, WebM, MKV, MP3, M4A, OGG with FFmpeg | On Windows and Linux, screen video also uses FFmpeg. On a Mac the bundled helper films the screen and reads MP4, MOV, M4A, MP3, AAC and AIFF by itself |
 
 Allow ~200 MB for the app and working files, plus the speech model and saved recordings. The portable CPU build disables machine-specific AVX/AVX2 flags so it runs cleanly on older processors with **no dedicated GPU required**.
 
@@ -40,7 +41,7 @@ Allow ~200 MB for the app and working files, plus the speech model and saved rec
 
 ## Build and test
 
-Install Node 22.12+, stable Rust, CMake, and LLVM (`libclang`). On Windows install Visual Studio C++ Build Tools, Windows SDK, and WebView2. On macOS install Xcode Command Line Tools.
+Install Node 22.12+, stable Rust, CMake, and LLVM (`libclang`). On Windows install Visual Studio C++ Build Tools, Windows SDK, and WebView2. On macOS install Xcode Command Line Tools, then build the two bundled programs first: `src-tauri/macos/build.sh aarch64-apple-darwin` (or `x86_64-apple-darwin`). On Linux install the packages listed in [`desktop-preview.yml`](../.github/workflows/desktop-preview.yml) and run `src-tauri/linux/build.sh x86_64-unknown-linux-gnu` first.
 
 ```sh
 cd desktop
@@ -52,4 +53,5 @@ cargo test --locked
 cd ..
 npm run tauri build -- --bundles nsis   # Windows
 npm run tauri build -- --bundles dmg    # macOS
+npm run tauri build                     # Linux (.deb and .AppImage)
 ```

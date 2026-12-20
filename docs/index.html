@@ -110,7 +110,7 @@
       <section class="hero">
         <a href="#rust" class="hero-badge reveal visible">
           <span class="pulse-dot"></span>
-          <span>New: WhisperLM, rebuilt in Rust. Try the preview</span>
+          <span>New: rebuilt in Rust, for Windows, Mac and Linux</span>
         </a>
 
         <h1 class="hero-title text-gradient reveal visible">
@@ -246,13 +246,21 @@
         <div class="section-header reveal">
           <h2 class="section-title">Now built in Rust.</h2>
           <p class="section-desc">
-            The new WhisperLM is a small Rust app with four designs to choose from. It's a preview: it installs next to
-            the version you have and doesn't change its data.
+            The new WhisperLM is a small Rust app for Windows, Mac and Linux, with four designs to choose from. It's a
+            preview: it installs next to the version you have and doesn't change its data.
           </p>
           <div class="rust-cta">
-            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.4/WhisperLM-Preview-Setup.exe" class="btn-pill btn-primary btn-lg">Download the Rust preview</a>
-            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.4" target="_blank" rel="noopener" class="btn-pill btn-ghost btn-lg">Release notes</a>
+            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Preview-Setup.exe" class="btn-pill btn-primary btn-lg">Download for Windows</a>
+            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Mac-Apple-chip.dmg" class="btn-pill btn-primary btn-lg">Download for Mac</a>
+            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Linux.deb" class="btn-pill btn-primary btn-lg">Download for Linux</a>
           </div>
+          <p class="rust-files">
+            Mac: for Apple chips (M1 or newer), or get the
+            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Mac-Intel.dmg">Intel version</a>. Needs macOS 13 or newer.
+            <a href="#mac-help">How to open it</a>.<br />
+            Linux: for Ubuntu and Debian, or get the
+            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Linux.AppImage">AppImage</a> for other systems. <a href="https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.5" target="_blank" rel="noopener">Release notes</a>
+          </p>
         </div>
 
         <div class="rust-looks reveal">
@@ -271,7 +279,7 @@
               <h3 class="card-title">Record a screen, or just one app</h3>
               <p class="card-desc">
                 Every screen and every open window shows up with a live picture, so you can see what you're about to record
-                before you start. Screen video needs FFmpeg on your PC. Sound only works without it.
+                before you start. On Windows and Linux, screen video needs FFmpeg. On a Mac it works right away.
               </p>
             </div>
             <img class="rust-shot" src="rust/picker.webp" width="1035" height="765" loading="lazy" decoding="async" alt="Choosing what to record: all screens, one screen, or an open app, each with a preview" />
@@ -295,8 +303,8 @@
             <article class="bento-card reveal">
               <h3 class="card-title">Works without a graphics card</h3>
               <p class="card-desc">
-                The app is a 4.6 MB download. You then pick a speech model that suits your PC, from 78 MB to 1.6 GB. If you
-                already have WhisperLM, it uses that one's graphics card engine.
+                You pick a speech model that suits your computer, from 78 MB to 1.6 GB. If you already have WhisperLM on
+                Windows, it uses that one's graphics card engine. Macs with an Apple chip use their own.
               </p>
             </article>
           </div>
@@ -588,7 +596,7 @@
             <summary>Which version should I download?</summary>
             <p>
               For everyday use, take the <a href="#download">current version</a>. It does everything on this page except what
-              is listed under <a href="#rust">Now built in Rust</a>. The Rust preview is newer and still missing a few
+              is listed under <a href="#rust">Now built in Rust</a>. The Rust preview is newer, runs on Mac and Linux too, and is still missing a few
               things. You can have both, and the preview can copy over your dictionary and history without changing them. If
               you run both at once, give them different shortcuts.
             </p>
@@ -600,8 +608,27 @@
           <details class="faq-item">
             <summary>Does it work on Mac or Linux?</summary>
             <p>
-              Not yet. Hotkeys, pasting into other apps and system-audio capture use Windows-specific APIs, so WhisperLM
-              is Windows-only for now.
+              Yes, both, with the <a href="#rust">Rust preview</a>. It runs on macOS 13 or newer with an Apple or an Intel
+              chip, and on 64-bit Linux such as Ubuntu 22.04 or Debian 12. These versions are new and have only been tested
+              on GitHub's computers so far, so expect a rough edge or two. The current version is for Windows only.
+            </p>
+          </details>
+          <details class="faq-item">
+            <summary>The shortcut does nothing on Linux. Why?</summary>
+            <p>
+              Your desktop probably uses Wayland, which doesn't let apps listen for keys. WhisperLM shows you a command under
+              Settings. Add it as a custom shortcut in your system's keyboard settings: press once to talk, again to stop. If
+              the text doesn't appear by itself, press <span class="kbd">Ctrl</span> + <span class="kbd">V</span>. Screen video
+              doesn't work on Wayland yet.
+            </p>
+          </details>
+          <details class="faq-item" id="mac-help">
+            <summary>My Mac won't open WhisperLM. What do I do?</summary>
+            <p>
+              The Mac app isn't signed by Apple yet, so your Mac blocks it the first time. Try to open it once, then go to
+              <strong>System Settings &gt; Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong>.
+              WhisperLM then asks for the microphone, and for Accessibility so it can type for you. Screen recording is only
+              needed to record calls. To dictate, hold <span class="kbd">Control</span> + <span class="kbd">Command</span>.
             </p>
           </details>
           <details class="faq-item">

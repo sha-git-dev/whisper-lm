@@ -207,8 +207,18 @@ export const HOLD_HOTKEYS_WIN = [
   { id: "", label: "Off" },
 ];
 
+/** The same keys. On Linux the Windows key is called Super. */
+export const HOLD_HOTKEYS_LINUX = HOLD_HOTKEYS_WIN.map((h) => ({
+  ...h,
+  label: h.label.replace("Win", "Super"),
+}));
+
 export const HOLD_HOTKEYS_MAC = [
-  { id: "cmd+shift+space", label: "⌘ Shift Space (Hold to talk)" },
+  { id: "ctrl+cmd", label: "Control + Command (Hold to talk · double-tap locks)" },
+  { id: "fn", label: "Fn (🌐)" },
+  { id: "right_alt", label: "Right Option" },
+  { id: "right_cmd", label: "Right Command" },
+  { id: "cmd+shift+space", label: "Command + Shift + Space" },
   { id: "f9", label: "F9" },
   { id: "f8", label: "F8" },
   { id: "", label: "Off" },
@@ -223,8 +233,8 @@ export const TOGGLE_HOTKEYS_WIN = [
 ];
 
 export const TOGGLE_HOTKEYS_MAC = [
-  { id: "cmd+shift+j", label: "⌘ Shift J" },
-  { id: "cmd+alt+space", label: "⌘ Option Space" },
+  { id: "cmd+shift+j", label: "Command + Shift + J" },
+  { id: "cmd+alt+space", label: "Command + Option + Space" },
   { id: "f10", label: "F10" },
   { id: "", label: "Off" },
 ];
@@ -236,12 +246,15 @@ export function hotkeyPretty(spec: string, platform?: string): string {
     .split("+")
     .map((p) => {
       const k = p.trim().toLowerCase();
-      if (k === "cmd" || (mac && k === "win")) return "⌘";
-      if (k === "win") return "Win";
-      if (k === "ctrl") return mac ? "⌃" : "Ctrl";
+      if (k === "cmd" || (mac && k === "win")) return "Command";
+      if (k === "right_alt") return "Right Option";
+      if (k === "right_cmd") return "Right Command";
+      if (k === "fn") return "Fn";
+      if (k === "win") return platform === "linux" ? "Super" : "Win";
+      if (k === "ctrl") return mac ? "Control" : "Ctrl";
       if (k === "right_ctrl") return "Right Ctrl";
-      if (k === "alt") return mac ? "⌥" : "Alt";
-      if (k === "shift") return mac ? "⇧" : "Shift";
+      if (k === "alt") return mac ? "Option" : "Alt";
+      if (k === "shift") return "Shift";
       if (k === "space") return "Space";
       return k.toUpperCase();
     })

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "externalBin": [
+      "binaries/llama-server"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "pulseaudio-utils"
+        ],
+        "recommends": [
+          "ffmpeg"
+        ],
+        "section": "utils"
+      }
+    }
+  }
+}

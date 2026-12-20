@@ -42,6 +42,7 @@ import {
   EngineStatus,
   Hardware,
   Note,
+  Permissions,
   StagedInfo,
   clock,
   mb,
@@ -49,6 +50,7 @@ import {
   recommend,
   suggestions,
   playChime,
+  within,
 } from "./api";
 import {
   CUSTOM_API_PRESETS,
@@ -58,6 +60,7 @@ import {
   CustomApiFormat,
   DEFAULT_CLEANUP_CONFIG,
   DEFAULT_CUSTOM_API,
+  HOLD_HOTKEYS_LINUX,
   HOLD_HOTKEYS_MAC,
   HOLD_HOTKEYS_WIN,
   HOSTED_MODELS,
@@ -74,6 +77,7 @@ import {
 } from "./providers";
 import { Dock } from "./Dock";
 import { Home } from "./Home";
+import { MacPermissions } from "./MacPermissions";
 import coins from "./coins.json";
 import "./style.css";
 
@@ -365,7 +369,11 @@ function App() {
   const [meetingTab, setMeetingTab] = useState<"transcript" | "summary" | "raw">("transcript");
   const [removeId, setRemoveId] = useState("");
   const [dockDoneFlash, setDockDoneFlash] = useState(false);
+  // What the floating bar says when a dictation fails or is slow.
+  const [problem, setProblem] = useState("");
+  const [slow, setSlow] = useState(false);
   const [engineStatus, setEngineStatus] = useState<EngineStatus>();
+  const [permissions, setPermissions] = useState<Permissions | null>(null);
   const [captureTargets, setCaptureTargets] = useState<CaptureTarget[]>([]);
   const [captureTargetId, setCaptureTargetId] = useState("");
   const [captureFilter, setCaptureFilter] = useState<"all" | "screens" | "apps">("all");
@@ -379,10 +387,13 @@ function App() {
   const holdStartRef = useRef(0);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initDefaultsRef = useRef(false);
+  // Seconds of work per second of speech, for each model used since the app opened.
+  const speedRef = useRef<Record<string, number>>({});
 
   // Refs to keep event listeners always seeing latest handlers without re-subscribing.
   const toggleRef = useRef<(global?: boolean, asMeeting?: boolean) => void>(() => {});
   const holdEventRef = useRef<(pressed: boolean) => void>(() => {});
+  const cancelHoldRef = useRef<() => void>(() => {});
   const captureEndedRef = useRef<() => void>(() => {});
   const dockSyncRef = useRef<() => void>(() => {});
   const dockActionRef = useRef<(action: string) => void>(() => {});
@@ -405,6 +416,9 @@ function App() {
   }, [model, hw, customApi, activeApiKey, cloud]);
 
   const active = recording || !!busy;
+  const mac = hw?.platform === "macos";
+  const linux = hw?.platform === "linux";
+  const canFilm = !!(hw?.engines?.screenVideo ?? hw?.engines?.ffmpeg);
   const activeModelLabel = modelName(model, customApi);
   const activeProvider = providerFor(model, customApi);
   const maxHostedSecs = hostedMaxSeconds(model, customApi);
@@ -425,13 +439,17 @@ function App() {
         initDefaultsRef.current = true;
         // Initialize sensible platform hotkey & Qwen cleanup defaults once if never configured.
         if (localStorage.getItem("holdHotkey") === null) {
-          setHoldHotkey(next.platform === "macos" ? "cmd+shift+space" : "ctrl+win");
+          setHoldHotkey(next.platform === "macos" ? "ctrl+cmd" : "ctrl+win");
         }
         if (localStorage.getItem("toggleHotkey") === null) {
           setToggleHotkey(next.platform === "macos" ? "cmd+shift+j" : "ctrl+shift+j");
         }
         if (localStorage.getItem("cleanupCfg") === null && next.engines?.qwen) {
           setCleanupCfg({ ...DEFAULT_CLEANUP_CONFIG, provider: "qwen" });
+        }
+        // A model that's already here needs no visit to Settings first.
+        if (!localStorage.getItem("model") && next.ready.length) {
+          choose(next.ready[next.ready.length - 1]);
         }
         // One-time auto-upgrade from CPU models (e.g. preview-0.3.0-1) to fast Vulkan GPU when detected.
         const savedModel = (() => {
@@ -473,17 +491,38 @@ function App() {
     setMessage(msg);
   }
 
-  async function run(label: string, fn: () => Promise<void>) {
+  async function run(label: string, fn: () => Promise<void>, speaking = false) {
     if (lockRef.current) return;
     lockRef.current = true;
     setError("");
+    setProblem("");
     setBusy(label);
     try {
       await fn();
     } catch (e) {
-      setError(String(e));
+      const reason = (e instanceof Error ? e.message : String(e)).trim();
+      if (speaking) {
+        const silent = /no speech|didn't hear|no audio/i.test(reason);
+        setError(
+          silent || reason.startsWith("Allow the")
+            ? reason
+            : `Something went wrong. ${reason}`,
+        );
+        setProblem(
+          silent
+            ? "Didn't hear anything"
+            : reason.startsWith("Allow the microphone")
+              ? "Allow the microphone"
+              : "Something went wrong",
+        );
+        setDockDoneFlash(false);
+        if (chimeEnabled) playChime("error");
+      } else {
+        setError(reason);
+      }
     } finally {
       lockRef.current = false;
+      setSlow(false);
       setBusy("");
     }
   }
@@ -498,7 +537,11 @@ function App() {
   const dockStatus = recording
     ? "recording"
     : busy
-      ? "busy"
+      ? slow
+        ? "slow"
+        : "busy"
+      : problem
+        ? "error"
       : pending
         ? "review"
         : dockDoneFlash
@@ -510,7 +553,11 @@ function App() {
               : "idle";
 
   const dockMessage =
-    dockStatus === "loading"
+    dockStatus === "error"
+      ? problem
+      : dockStatus === "slow"
+        ? "Still working…"
+      : dockStatus === "loading"
       ? "Starting GPU…"
       : dockStatus === "review"
         ? "Review clip"
@@ -548,6 +595,7 @@ function App() {
       ),
       listen("dictate", () => toggleRef.current(true, false)),
       listen<boolean>("hold", (e) => holdEventRef.current(!!e.payload)),
+      listen("hold-cancel", () => cancelHoldRef.current()),
       listen("capture-ended", () => captureEndedRef.current()),
       listen<string>("dock-action", (e) => dockActionRef.current(e.payload)),
       listen<EngineStatus>("engine-status", (e) => {
@@ -603,16 +651,45 @@ function App() {
   };
 
   useEffect(() => {
-    if (page === "Meetings" && recordScreen && hw?.engines?.ffmpeg) {
+    if (page === "Meetings" && recordScreen && canFilm) {
       refreshCaptureTargets();
     }
-  }, [page, recordScreen, hw?.engines?.ffmpeg]);
+  }, [page, recordScreen, canFilm, permissions?.screen]);
+
+  // People allow these in System Settings, so look again while a page that shows them is open.
+  const watchPermissions =
+    mac && (page === "Home" || page === "Settings" || page === "Meetings");
+  useEffect(() => {
+    if (!watchPermissions) return;
+    const look = () =>
+      invoke<Permissions | null>("permissions")
+        .then((p) =>
+          setPermissions((old) =>
+            JSON.stringify(old) === JSON.stringify(p) ? old : p || null,
+          ),
+        )
+        .catch(() => {});
+    look();
+    const timer = setInterval(look, 1500);
+    return () => clearInterval(timer);
+  }, [watchPermissions]);
+
+  // The list of microphones is only there once macOS lets WhisperLM hear.
+  useEffect(() => {
+    if (permissions?.microphone === "granted") load().catch(() => {});
+  }, [permissions?.microphone]);
 
   useEffect(() => {
     if (!message) return;
     const timer = setTimeout(() => setMessage(""), 2600);
     return () => clearTimeout(timer);
   }, [message]);
+
+  useEffect(() => {
+    if (!problem) return;
+    const timer = setTimeout(() => setProblem(""), 6000);
+    return () => clearTimeout(timer);
+  }, [problem]);
 
   useEffect(() => {
     if (!dockDoneFlash) return;
@@ -655,6 +732,32 @@ function App() {
     };
   }
 
+  /** Waits for a dictation, but never in silence: a word after 7 seconds, and the truth when it's stuck. */
+  async function dictationResult(job: Promise<string>, seconds: number) {
+    const speed = speedRef.current[model];
+    // The first use of a model also has to load it. After that its own speed says what's too long.
+    const limit = cloud
+      ? 9 + seconds / 4
+      : speed === undefined
+        ? 30 + seconds * 3
+        : Math.max(9, 3 * speed * seconds + 3);
+    const started = performance.now();
+    const note = setTimeout(() => setSlow(true), 7000);
+    try {
+      const text = await within(
+        job,
+        limit,
+        "The speech model didn't answer. Your recording is still here, so you can try again.",
+      );
+      speedRef.current[model] =
+        (performance.now() - started) / 1000 / Math.max(1, seconds);
+      return text;
+    } finally {
+      clearTimeout(note);
+      setSlow(false);
+    }
+  }
+
   async function convert(staged: StagedInfo, allowUpload = false) {
     setPending(staged);
     if (cloud && !allowUpload) {
@@ -670,7 +773,7 @@ function App() {
         : `Transcribing with ${activeModelLabel}`,
     );
     const t0 = performance.now();
-    const rawText = await invoke<string>("transcribe", {
+    const job = invoke<string>("transcribe", {
       model,
       language,
       arabicMode,
@@ -689,6 +792,9 @@ function App() {
           : null,
       allowUpload,
     });
+    const rawText = meetingRef.current
+      ? await job
+      : await dictationResult(job, staged.seconds);
     const elapsedSec = ((performance.now() - t0) / 1000).toFixed(2);
 
     let finalText = rawText;
@@ -701,14 +807,18 @@ function App() {
           : "Polishing transcript",
       );
       try {
-        const cleaned = await invoke<string>("edit_text", {
-          text: rawText,
-          summary: false,
-          language,
-          arabicMode,
-          words,
-          cleanupApi,
-        });
+        const cleaned = await within(
+          invoke<string>("edit_text", {
+            text: rawText,
+            summary: false,
+            language,
+            arabicMode,
+            words,
+            cleanupApi,
+          }),
+          10 + rawText.split(/\s+/).length / 4,
+          "Clean-up took too long.",
+        );
         if (cleaned && cleaned.trim() && cleaned.trim() !== rawText.trim()) {
           finalText = cleaned.trim();
           rawSaved = rawText.trim();
@@ -789,7 +899,7 @@ function App() {
       const info: StagedInfo =
         typeof raw === "number" ? { seconds: raw, hasVideo: false } : raw;
       await convert(info);
-    });
+    }, true);
   }
 
   function startCapture(global: boolean, asMeeting: boolean, mode: "hold" | "toggle") {
@@ -828,7 +938,7 @@ function App() {
       await invoke("start", {
         deviceName: inputDevice || null,
         includeSystem: asMeeting && captureSystemAudio,
-        recordScreen: asMeeting && recordScreen && !!hw?.engines?.ffmpeg,
+        recordScreen: asMeeting && recordScreen && canFilm,
         screenTarget: chosenTarget,
       });
       if (chimeEnabled) playChime("start");
@@ -836,7 +946,7 @@ function App() {
       setElapsed(0);
       setRecordingMeeting(asMeeting);
       setRecording(true);
-    });
+    }, true);
   }
 
   function toggle(global = false, asMeeting = false) {
@@ -848,6 +958,21 @@ function App() {
   }
 
   toggleRef.current = toggle;
+
+  function dropCapture() {
+    holdModeRef.current = "none";
+    run("Cancelling short tap", async () => {
+      setRecording(false);
+      setRecordingMeeting(false);
+      await invoke("finish").catch(() => {});
+      await invoke("discard").catch(() => {});
+    });
+  }
+
+  // The held keys turned out to be part of another app's shortcut.
+  cancelHoldRef.current = () => {
+    if (recording && holdModeRef.current === "hold") dropCapture();
+  };
 
   holdEventRef.current = (pressed) => {
     if (pressed) {
@@ -868,15 +993,7 @@ function App() {
       if (heldMs < 220) {
         holdModeRef.current = "tap_pending";
         tapTimerRef.current = setTimeout(() => {
-          if (holdModeRef.current === "tap_pending") {
-            holdModeRef.current = "none";
-            run("Cancelling short tap", async () => {
-              setRecording(false);
-              setRecordingMeeting(false);
-              await invoke("finish").catch(() => {});
-              await invoke("discard").catch(() => {});
-            });
-          }
+          if (holdModeRef.current === "tap_pending") dropCapture();
         }, 380);
       } else {
         finishCapture();
@@ -1041,8 +1158,14 @@ function App() {
     return captureTargets;
   }, [captureTargets, captureFilter]);
 
+  const allowed =
+    permissions?.microphone === "granted" && permissions.accessibility;
   const recommended = hw && recommend(hw);
-  const holdPresets = hw?.platform === "macos" ? HOLD_HOTKEYS_MAC : HOLD_HOTKEYS_WIN;
+  const holdPresets = mac
+    ? HOLD_HOTKEYS_MAC
+    : linux
+      ? HOLD_HOTKEYS_LINUX
+      : HOLD_HOTKEYS_WIN;
   const togglePresets = hw?.platform === "macos" ? TOGGLE_HOTKEYS_MAC : TOGGLE_HOTKEYS_WIN;
   const paperDate = useMemo(
     () =>
@@ -1072,7 +1195,9 @@ function App() {
               ? recordingMeeting
                 ? "Recording meeting"
                 : "Listening"
-              : !cloud && hw?.engines?.vulkanServer
+              : !cloud && hw?.engines?.metal
+                ? hw.engines.gpuName || "Apple GPU"
+                : !cloud && hw?.engines?.vulkanServer
                 ? engineStatus?.whisperState === "starting"
                   ? "Warming GPU…"
                   : hw.engines.gpuName || "Vulkan GPU"
@@ -1155,6 +1280,9 @@ function App() {
           {/* ==============================================================
               HOME PAGE (Word counts, 30-day activity, 4 theme layouts & history)
              ============================================================== */}
+          {page === "Home" && mac && permissions && !allowed && (
+            <MacPermissions state={permissions} />
+          )}
           {page === "Home" && (
             <Home
               theme={theme}
@@ -1163,8 +1291,8 @@ function App() {
                 hotkeyHint
                   ? hotkeyHint.split(" + ").filter(Boolean)
                   : hw?.platform === "macos"
-                    ? ["⌘", "Shift", "Space"]
-                    : ["Ctrl", "Win"]
+                    ? ["Control", "Command"]
+                    : ["Ctrl", linux ? "Super" : "Win"]
               }
               recording={recording}
               busy={busy}
@@ -1199,7 +1327,7 @@ function App() {
                 })
               }
               onConfirmUpload={() =>
-                pending && run("Transcribing", () => convert(pending, cloud))
+                pending && run("Transcribing", () => convert(pending, cloud), true)
               }
               onDiscard={() =>
                 run("Discarding", async () => {
@@ -1222,7 +1350,7 @@ function App() {
                 <div className="row">
                   <span className="eyebrow">
                     {recording
-                      ? recordScreen && hw?.engines?.ffmpeg
+                      ? recordScreen && canFilm
                         ? "Recording screen & audio"
                         : "Recording meeting"
                       : busy || (pending ? "Meeting clip ready" : "Meeting studio")}
@@ -1254,7 +1382,7 @@ function App() {
                 {!recording && !pending && (
                   <>
                     <div className="actions">
-                      {hw?.platform === "windows" && (
+                      {hw && (
                         <label className="check">
                           <input
                             type="checkbox"
@@ -1269,18 +1397,26 @@ function App() {
                       <label className="check">
                         <input
                           type="checkbox"
-                          checked={recordScreen && !!hw?.engines?.ffmpeg}
-                          disabled={!hw?.engines?.ffmpeg}
+                          checked={recordScreen && canFilm}
+                          disabled={!canFilm}
                           onChange={() => setRecordScreen(!recordScreen)}
                         />
                         <Video /> Record screen / app video
-                        {!hw?.engines?.ffmpeg && (
-                          <small>(install FFmpeg to enable)</small>
+                        {!canFilm && (
+                          <small>
+                            {hw?.engines?.toggleCommand
+                              ? "(not on Wayland yet)"
+                              : "(install FFmpeg to enable)"}
+                          </small>
                         )}
                       </label>
                     </div>
 
-                    {recordScreen && hw?.engines?.ffmpeg && (
+                    {mac && permissions && !permissions.screen && (recordScreen || captureSystemAudio) && (
+                      <MacPermissions state={permissions} only="screen" />
+                    )}
+
+                    {recordScreen && canFilm && (
                       <div className="capture-picker">
                         <div className="row">
                           <div className="seg-tabs" role="tablist">
@@ -1381,8 +1517,10 @@ function App() {
                           !ready || (cloud && pending.seconds > maxHostedSecs)
                         }
                         onClick={() =>
-                          run("Transcribing meeting", () =>
-                            convert(pending, cloud),
+                          run(
+                            "Transcribing meeting",
+                            () => convert(pending, cloud),
+                            true,
                           )
                         }
                       >
@@ -1757,7 +1895,8 @@ function App() {
                 <Monitor />
                 <div>
                   <strong>
-                    {hw.platform === "macos" ? "macOS" : "Windows"} · {hw.arch}
+                    {mac ? "macOS" : linux ? "Linux" : "Windows"} ·{" "}
+                    {mac && hw.arch === "aarch64" ? "Apple chip" : hw.arch}
                   </strong>
                   <p>
                     {gb(hw.ram)} RAM · {hw.cores} logical cores · {gb(hw.free)}{" "}
@@ -1769,12 +1908,16 @@ function App() {
                         : engineStatus?.whisperState === "starting"
                           ? " (warming GPU…)"
                           : " (Vulkan ready)"
-                      : ""}
+                      : hw.engines?.metal
+                        ? " (Metal)"
+                        : ""}
                     {hw.engines?.qwen ? " · Qwen 3 4B" : ""}
                     {hw.engines?.ffmpeg ? " · FFmpeg" : ""}
                   </p>
                 </div>
               </section>
+
+              {mac && permissions && <MacPermissions state={permissions} />}
 
               {/* ---- Local Vulkan GPU Models (when installed on Windows) ---- */}
               {(hw.engines?.vulkan || hw.engines?.vulkanLarge) && (
@@ -1854,12 +1997,18 @@ function App() {
               <h2>
                 {hw.engines?.vulkanServer
                   ? "Additional Local Whisper Models (Vulkan GPU accelerated)"
-                  : "Local CPU Transcription (Windows & macOS)"}
+                  : hw.engines?.metal
+                    ? "Speech models on this Mac"
+                    : linux
+                      ? "Speech models on this computer"
+                      : "Local CPU Transcription (Windows & macOS)"}
               </h2>
               <p>
                 {hw.engines?.vulkanServer
                   ? `Your ${hw.engines.gpuName || "Vulkan GPU"} accelerates these models automatically when selected. On PCs or Macs without a Vulkan engine, they fall back to portable CPU.`
-                  : "Portable multilingual Whisper models that run offline on almost any CPU with no dedicated GPU required. Allow 100 MB of extra free disk space beyond the model size."}
+                  : hw.engines?.metal
+                    ? `They run offline on your ${hw.engines.gpuName || "Apple chip"}'s graphics part. Bigger models get names and accents right more often.`
+                    : "Portable multilingual Whisper models that run offline on almost any CPU with no dedicated GPU required. Allow 100 MB of extra free disk space beyond the model size."}
               </p>
 
               {!recommended && !hw.engines?.vulkan && (
@@ -1971,6 +2120,87 @@ function App() {
                   </section>
                 );
               })}
+
+              {mac && hw.engines?.qwenEngine && hw.textModel && (
+                <>
+                  <h2>Clean-up and meeting summaries on this Mac</h2>
+                  <p>
+                    Tidies up what you said and writes meeting summaries,
+                    offline. Without it, use your own API key below.
+                  </p>
+                  <section
+                    className={
+                      "choice " +
+                      (hw.textReady && cleanupCfg.provider === "qwen"
+                        ? "selected"
+                        : "")
+                    }
+                  >
+                    <div>
+                      <div className="model-head">
+                        <strong>{hw.textModel.name}</strong>
+                        <code className="badge">{hw.textModel.file}</code>
+                      </div>
+                      <p>
+                        {(hw.textModel.bytes / 1e9).toFixed(1)} GB download ·{" "}
+                        {hw.textModel.ram} GB RAM suggested
+                      </p>
+                    </div>
+                    <div className="actions">
+                      <button
+                        disabled={
+                          active ||
+                          (!hw.textReady &&
+                            hw.free < hw.textModel.bytes + 1e8)
+                        }
+                        onClick={() =>
+                          run("Downloading the text model", async () => {
+                            if (!hw.textReady) {
+                              setProgress(0);
+                              await invoke("download", { id: "qwen" });
+                              await load();
+                            }
+                            setCleanupCfg({
+                              ...cleanupCfg,
+                              provider:
+                                hw.textReady && cleanupCfg.provider === "qwen"
+                                  ? "off"
+                                  : "qwen",
+                            });
+                          })
+                        }
+                      >
+                        {busy === "Downloading the text model" ? (
+                          progress + "%"
+                        ) : !hw.textReady ? (
+                          <>
+                            <Download /> Download
+                          </>
+                        ) : cleanupCfg.provider === "qwen" ? (
+                          "Turn off"
+                        ) : (
+                          "Turn on"
+                        )}
+                      </button>
+                      {hw.textReady && cleanupCfg.provider !== "qwen" && (
+                        <button
+                          className="small-btn"
+                          title="Delete downloaded model"
+                          disabled={active}
+                          onClick={() =>
+                            run("Removing model", async () => {
+                              await invoke("delete_model", { id: "qwen" });
+                              await load();
+                            })
+                          }
+                        >
+                          <Trash2 />
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                </>
+              )}
 
               {/* ---- Hosted Cloud & Bring-Your-Own Custom APIs ---- */}
               <h2>
@@ -2246,7 +2476,9 @@ function App() {
                       <option value="off">Off (raw transcript only)</option>
                       {hw.engines?.qwen && (
                         <option value="qwen">
-                          Local Qwen 3 4B · Vulkan (offline)
+                          {mac
+                            ? "Qwen 3 4B on this Mac (offline)"
+                            : "Local Qwen 3 4B · Vulkan (offline)"}
                         </option>
                       )}
                       <option value="gemini">
@@ -2388,6 +2620,22 @@ function App() {
                     </select>
                   </div>
 
+                  {hw.engines?.toggleCommand && (
+                    <div className="field-group">
+                      <p>
+                        Your desktop uses Wayland, where apps can't listen for
+                        keys. In your system's keyboard settings, add a custom
+                        shortcut that runs this command. Press it once to start
+                        talking and again to stop.
+                      </p>
+                      <button
+                        onClick={() => copy(hw.engines!.toggleCommand!)}
+                      >
+                        Copy the command
+                      </button>
+                    </div>
+                  )}
+
                   {hw.devices && hw.devices.length > 0 && (
                     <div className="field-group">
                       <label htmlFor="mic-dev">Microphone input</label>
@@ -2415,7 +2663,7 @@ function App() {
                       checked={autoPaste}
                       onChange={() => setAutoPaste(!autoPaste)}
                     />
-                    Auto-paste into focused app (Ctrl/⌘ + V)
+                    Auto-paste into focused app ({mac ? "Command" : "Ctrl"} + V)
                   </label>
                   {autoPaste && (
                     <label className="check">
@@ -2524,8 +2772,8 @@ function App() {
                 <AudioLines />
                 <h2>WhisperLM</h2>
                 <p>
-                  Fast local-first dictation and meeting notes for Windows and
-                  macOS. Built with Rust, Tauri, whisper.cpp, Vulkan GPU
+                  Fast local-first dictation and meeting notes for Windows,
+                  macOS and Linux. Built with Rust, Tauri, whisper.cpp, Vulkan GPU
                   acceleration, and bring-your-own AI APIs.
                 </p>
                 <div className="actions">

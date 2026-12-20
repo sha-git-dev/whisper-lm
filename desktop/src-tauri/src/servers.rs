@@ -150,6 +150,13 @@ fn state() -> &'static Mutex<ServerState> {
 
 static GPU_INFO: OnceLock<(usize, String)> = OnceLock::new();
 
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where this app keeps its downloads.
+pub fn set_data_dir(dir: PathBuf) {
+    let _ = DATA_DIR.set(dir);
+}
+
 pub fn search_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
@@ -203,11 +210,20 @@ pub fn whisper_server_bin() -> Option<PathBuf> {
 }
 
 pub fn llama_server_bin() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    return crate::mac::bundled("llama-server");
+    #[cfg(target_os = "linux")]
+    return crate::linux::bundled("llama-server");
+    #[cfg(windows)]
     find_binary("bin/llama/llama-server.exe")
 }
 
 pub fn qwen_model_path() -> Option<PathBuf> {
-    find_model_file("models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
+    find_model_file("models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf").or_else(|| {
+        let dir = DATA_DIR.get()?;
+        let m = crate::models::TEXT_MODEL;
+        crate::models::installed(dir, m).then(|| crate::models::path(dir, m))
+    })
 }
 
 pub fn vulkan_model_path(kind: &str) -> Option<PathBuf> {
@@ -255,6 +271,16 @@ pub fn parse_vulkan_devices(output: &str) -> Option<(usize, String)> {
 pub fn detect_vulkan_gpu() -> (usize, String) {
     GPU_INFO
         .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            return if crate::models::METAL {
+                (0, crate::mac::chip_name())
+            } else {
+                (0, String::new())
+            };
+            #[cfg(target_os = "linux")]
+            return (0, String::new());
+            #[cfg(windows)]
+            {
             if let Some(exe) = llama_server_bin() {
                 let mut cmd = Command::new(&exe);
                 cmd.current_dir(exe.parent().unwrap())
@@ -282,6 +308,7 @@ pub fn detect_vulkan_gpu() -> (usize, String) {
                 (0, "Vulkan GPU".to_owned())
             } else {
                 (0, String::new())
+            }
             }
         })
         .clone()
@@ -324,7 +351,7 @@ fn wait_ready(port: u16, path: &str, timeout: Duration, check_whisper: bool) -> 
             if let Some(mp) = slot.as_mut() {
                 if !child_alive(mp) {
                     return Err(format!(
-                        "Local Vulkan {} server exited before becoming ready.",
+                        "Local {} server exited before becoming ready.",
                         if check_whisper { "Whisper" } else { "Qwen" }
                     ));
                 }
@@ -333,7 +360,7 @@ fn wait_ready(port: u16, path: &str, timeout: Duration, check_whisper: bool) -> 
         thread::sleep(Duration::from_millis(160));
     }
     Err(format!(
-        "Timed out starting local Vulkan {} server.",
+        "Timed out starting the local {} server.",
         if check_whisper { "Whisper" } else { "Qwen" }
     ))
 }
@@ -423,7 +450,7 @@ pub fn ensure_llama_server() -> Result<u16> {
         return Ok(LEGACY_LLAMA_PORT);
     }
 
-    let exe = llama_server_bin().ok_or("Local Vulkan llama-server.exe was not found.")?;
+    let exe = llama_server_bin().ok_or("The local text engine was not found.")?;
     let model_path =
         qwen_model_path().ok_or("Local Qwen 3 4B model file was not found.")?;
     let (dev_idx, _) = detect_vulkan_gpu();
@@ -449,10 +476,12 @@ pub fn ensure_llama_server() -> Result<u16> {
                 "127.0.0.1",
                 "--port",
                 &MANAGED_LLAMA_PORT.to_string(),
-                "--device",
-                &format!("Vulkan{dev_idx}"),
                 "--gpu-layers",
-                "all",
+                if !cfg!(windows) && !crate::models::METAL {
+                    "0"
+                } else {
+                    "all"
+                },
                 "--ctx-size",
                 "4096",
                 "--flash-attn",
@@ -460,6 +489,11 @@ pub fn ensure_llama_server() -> Result<u16> {
                 "--reasoning",
                 "off",
             ])
+            .args(if !cfg!(windows) {
+                vec![]
+            } else {
+                vec!["--device".to_owned(), format!("Vulkan{dev_idx}")]
+            })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -552,18 +586,18 @@ pub fn complete_via_llama_server(system: &str, user: &str, summary: bool) -> Res
         .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
         .json(&payload)
         .send()
-        .map_err(|_| "Local Vulkan Qwen server did not respond.")?;
+        .map_err(|_| "The local text model did not respond.")?;
     if !resp.status().is_success() {
-        return Err(format!("Local Vulkan Qwen server error ({}).", resp.status()));
+        return Err(format!("Local text model error ({}).", resp.status()));
     }
     let body: serde_json::Value = resp
         .json()
-        .map_err(|_| "Unexpected response from local Vulkan Qwen server.")?;
+        .map_err(|_| "Unexpected response from the local text model.")?;
     body["choices"][0]["message"]["content"]
         .as_str()
         .map(crate::engines::clean_llm_reply)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Local Vulkan Qwen returned no text.".into())
+        .ok_or_else(|| "The local text model returned no text.".into())
 }
 
 pub fn current_status() -> EngineStatus {

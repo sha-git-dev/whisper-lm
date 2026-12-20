@@ -8,7 +8,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -31,6 +31,10 @@ struct Session {
 static LIVE: Mutex<Option<Session>> = Mutex::new(None);
 
 pub fn list_input_devices() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    if !crate::mac::can_hear() {
+        return Vec::new();
+    }
     let host = cpal::default_host();
     let Ok(devices) = host.input_devices() else {
         return Vec::new();
@@ -106,6 +110,8 @@ fn open_input_stream(
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 struct LoopbackCapture {
     _stream: cpal::Stream,
     blocks: Arc<Mutex<Vec<(f64, Vec<f32>)>>>,
@@ -174,7 +180,7 @@ fn start_system_loopback(origin: Instant) -> Option<LoopbackCapture> {
     })
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn start_system_loopback(_origin: Instant) -> Option<LoopbackCapture> {
     None
 }
@@ -227,14 +233,14 @@ fn start_screen_capture(
     temp_dir: &Path,
     target: Option<&crate::capture::CaptureTarget>,
 ) -> Option<ScreenProcess> {
-    if !crate::engines::ffmpeg_available() {
+    if cfg!(target_os = "macos") || !crate::engines::ffmpeg_available() {
         return None;
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let path = temp_dir.join(format!("screen-{stamp}.mp4"));
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::engines::ffmpeg();
     cmd.arg("-y");
     #[cfg(target_os = "windows")]
     {
@@ -262,27 +268,20 @@ fn start_screen_capture(
         ]);
         cmd.creation_flags(0x08000000);
     }
+    #[cfg(target_os = "linux")]
+    {
+        let area = target.filter(|t| t.width >= 64 && t.height >= 64);
+        let (w, h) = area.map_or_else(
+            || crate::linux::desktop_size(),
+            |t| Some((t.width, t.height)),
+        )?;
+        let (x, y) = area.map_or((0, 0), |t| (t.x, t.y));
+        cmd.args(["-f", "x11grab", "-framerate", "20", "-draw_mouse", "1"]);
+        cmd.args(["-video_size", &format!("{}x{}", w & !1, h & !1)]);
+        cmd.args(["-i", &format!("{}+{x},{y}", crate::linux::display())]);
+    }
     #[cfg(target_os = "macos")]
-    {
-        let _ = target;
-        cmd.args([
-            "-f",
-            "avfoundation",
-            "-framerate",
-            "20",
-            "-capture_cursor",
-            "1",
-            "-i",
-            "1:none",
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-        ]);
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = target;
-        return None;
-    }
+    let _ = target;
     cmd.args([
         "-c:v",
         "libx264",
@@ -336,6 +335,8 @@ fn capture(
     stop: mpsc::Receiver<()>,
     started: mpsc::Sender<()>,
 ) -> Result<CaptureOutput> {
+    #[cfg(target_os = "macos")]
+    crate::mac::need_microphone()?;
     let device = pick_input_device(device_name.as_deref())?;
     let supported = device.default_input_config().map_err(err)?;
     let rate = supported.sample_rate().0 as usize;
@@ -344,11 +345,33 @@ fn capture(
     input.play().map_err(err)?;
 
     let origin = Instant::now();
+    #[cfg(target_os = "macos")]
+    let other_apps = (include_system || record_screen)
+        .then(|| {
+            let video = record_screen.then(|| {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis());
+                (
+                    std::env::temp_dir().join(format!("screen-{stamp}.mp4")),
+                    screen_target
+                        .as_ref()
+                        .map_or("screen:0".to_owned(), |t| t.id.clone()),
+                )
+            });
+            crate::mac::SystemCapture::start(origin, include_system, video, RATE, resample_linear)
+        })
+        .transpose()?;
+    #[cfg(not(target_os = "linux"))]
     let loopback = if include_system {
         start_system_loopback(origin)
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
+    let loopback = include_system
+        .then(|| crate::linux::SystemSound::start(origin, RATE))
+        .flatten();
     let screen = if record_screen {
         start_screen_capture(&std::env::temp_dir(), screen_target.as_ref())
     } else {
@@ -379,6 +402,11 @@ fn capture(
     }
     drop(input);
     let mut samples = converter.finish()?;
+    #[cfg(target_os = "linux")]
+    if let Some(sound) = loopback {
+        mix_loopback_into(&mut samples, &sound.finish());
+    }
+    #[cfg(not(target_os = "linux"))]
     if let Some(lb) = loopback {
         let blocks = lb.blocks.lock().map(|g| g.clone()).unwrap_or_default();
         drop(lb);
@@ -387,6 +415,12 @@ fn capture(
         }
     }
     let video_temp = screen.and_then(finish_screen_capture);
+    #[cfg(target_os = "macos")]
+    let video_temp = other_apps.and_then(|capture| {
+        let (blocks, video) = capture.finish();
+        mix_loopback_into(&mut samples, &blocks);
+        video
+    });
     Ok(CaptureOutput {
         samples,
         video_temp,
@@ -425,6 +459,10 @@ fn start_worker(
     if live.is_some() {
         return Err("Already recording.".into());
     }
+    #[cfg(target_os = "macos")]
+    if include_system || record_screen {
+        crate::mac::need_screen_access()?;
+    }
     let (stop, rx) = mpsc::channel();
     let (tx, ready) = mpsc::channel();
     let worker = thread::spawn(move || {
@@ -462,10 +500,18 @@ pub fn stop() -> Result<CaptureOutput> {
 }
 
 pub fn mux_video_with_audio(video_in: &Path, wav_in: &Path, mp4_out: &Path) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    if video_in.is_file() {
+        let joined = crate::mac::mux(video_in, wav_in, mp4_out).is_ok() && mp4_out.is_file();
+        if joined {
+            let _ = fs::remove_file(video_in);
+        }
+        return Ok(joined);
+    }
     if !video_in.is_file() || !crate::engines::ffmpeg_available() {
         return Ok(false);
     }
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::engines::ffmpeg();
     cmd.args(["-y", "-i"])
         .arg(video_in)
         .arg("-i")
@@ -503,17 +549,34 @@ pub fn read_media_file(path: &Path) -> Result<(Vec<f32>, Option<PathBuf>)> {
     if ext == "wav" {
         return Ok((read_wav(path)?, None));
     }
-    if !crate::engines::ffmpeg_available() {
-        return Err(
-            "Install FFmpeg to import MP4, WebM, MP3, or M4A files (WAV files work without FFmpeg)."
-                .into(),
-        );
-    }
     let tmp_wav = tempfile::Builder::new()
         .suffix(".wav")
         .tempfile()
         .map_err(err)?;
-    let mut cmd = Command::new("ffmpeg");
+    let video_copy = || {
+        if !matches!(ext.as_str(), "mp4" | "webm" | "mov") {
+            return None;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let dest = std::env::temp_dir().join(format!("import-{stamp}.{ext}"));
+        fs::copy(path, &dest).ok().map(|_| dest)
+    };
+    // macOS reads the common formats by itself. FFmpeg is only needed for WebM, MKV and OGG there.
+    #[cfg(target_os = "macos")]
+    if crate::mac::decode(path, tmp_wav.path()).is_ok() {
+        return Ok((read_wav(tmp_wav.path())?, video_copy()));
+    }
+    if !crate::engines::ffmpeg_available() {
+        return Err(if cfg!(target_os = "macos") {
+            "macOS can't read this file. Try WAV, MP3, M4A, MP4 or MOV, or install FFmpeg."
+        } else {
+            "Install FFmpeg to import MP4, WebM, MP3, or M4A files (WAV files work without FFmpeg)."
+        }
+        .into());
+    }
+    let mut cmd = crate::engines::ffmpeg();
     cmd.args(["-y", "-i"])
         .arg(path)
         .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "wav"])
@@ -531,16 +594,7 @@ pub fn read_media_file(path: &Path) -> Result<(Vec<f32>, Option<PathBuf>)> {
         return Err("Could not decode audio from this media file.".into());
     }
     let samples = read_wav(tmp_wav.path())?;
-    let video_copy = if matches!(ext.as_str(), "mp4" | "webm") {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let dest = std::env::temp_dir().join(format!("import-{stamp}.{ext}"));
-        fs::copy(path, &dest).ok().map(|_| dest)
-    } else {
-        None
-    };
-    Ok((samples, video_copy))
+    Ok((samples, video_copy()))
 }
 
 pub fn waveform_peaks(path: &Path, bars: usize) -> Result<Vec<f32>> {
@@ -686,6 +740,35 @@ pub fn encode(samples: &[f32]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs a desktop with an open editor and something playing: see test/linux/e2e.sh.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn real_desktop() {
+        let targets = crate::linux::list_targets(true);
+        for t in &targets {
+            println!("{} | {} | {} | picture {}", t.id, t.label, t.subtitle, t.preview.is_some());
+        }
+        assert!(targets.iter().any(|t| t.kind == "screen" && t.preview.is_some()));
+        let editor = targets
+            .iter()
+            .find(|t| t.label == "Mousepad")
+            .expect("the editor is in the list");
+
+        let origin = Instant::now();
+        let sound = crate::linux::SystemSound::start(origin, RATE).expect("parec starts");
+        let film = start_screen_capture(&std::env::temp_dir(), Some(editor)).expect("ffmpeg starts");
+        thread::sleep(Duration::from_secs(4));
+        let blocks = sound.finish();
+        let peak = blocks.iter().flat_map(|b| &b.1).fold(0f32, |m, s| m.max(s.abs()));
+        let seconds = blocks.iter().map(|b| b.1.len()).sum::<usize>() as f64 / RATE as f64;
+        println!("{seconds:.1} s of the computer's sound, peak {peak:.2}");
+        assert!(seconds > 1.5 && peak > 0.05);
+        let film = finish_screen_capture(film).expect("the film is saved");
+        println!("film of {} bytes", film.metadata().unwrap().len());
+        fs::remove_file(film).unwrap();
+    }
 
     #[test]
     fn capture_rates() {

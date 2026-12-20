@@ -488,7 +488,7 @@ export function Home(props: HomeProps) {
                 disabled={!ready || (cloud && pending.seconds > maxHostedSecs)}
                 onClick={onConfirmUpload}
               >
-                {cloud ? `Send to ${activeProvider}` : "Retry locally"}
+                {cloud ? `Send to ${activeProvider}` : "Try again"}
               </button>
               <button onClick={onDiscard}>Discard</button>
             </>

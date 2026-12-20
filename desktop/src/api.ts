@@ -27,12 +27,25 @@ export type Hardware = {
     vulkanServer?: boolean;
     qwen: boolean;
     ffmpeg?: boolean;
+    screenVideo?: boolean;
+    metal?: boolean;
+    qwenEngine?: boolean;
+    /** Only on Linux with Wayland, where the desktop has to run the shortcut. */
+    toggleCommand?: string | null;
     gpuName?: string;
   };
+  textModel?: Model;
+  textReady?: boolean;
   devices?: string[];
   drives?: CloudDrive[];
   legacyAvailable?: boolean;
   models: Model[];
+};
+
+export type Permissions = {
+  microphone: "granted" | "ask" | "denied";
+  accessibility: boolean;
+  screen: boolean;
 };
 
 export type EngineStatus = {
@@ -98,7 +111,7 @@ export function recommend(hw: Hardware) {
       (m) =>
         ram >= m.ram * 0.95 &&
         (m.id === "tiny" || hw.cores >= 4) &&
-        m.id !== "large-v3-turbo",
+        (m.id !== "large-v3-turbo" || !!hw.engines?.metal),
     )
     .at(-1)?.id;
 }
@@ -123,7 +136,18 @@ export function suggestions(notes: Note[], words: string[], ignored: string[]) {
     .map(([word]) => word);
 }
 
-export function playChime(kind: "start" | "stop") {
+/** Gives up on a promise after a while, so nothing can hang without a word. */
+export function within<T>(job: Promise<T>, seconds: number, reason: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    job,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(reason)), seconds * 1000);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+export function playChime(kind: "start" | "stop" | "error") {
   try {
     const AudioCtx =
       window.AudioContext ||
@@ -138,6 +162,9 @@ export function playChime(kind: "start" | "stop") {
     if (kind === "start") {
       osc.frequency.setValueAtTime(520, now);
       osc.frequency.exponentialRampToValueAtTime(740, now + 0.075);
+    } else if (kind === "error") {
+      osc.frequency.setValueAtTime(330, now);
+      osc.frequency.exponentialRampToValueAtTime(220, now + 0.085);
     } else {
       osc.frequency.setValueAtTime(660, now);
       osc.frequency.exponentialRampToValueAtTime(440, now + 0.085);

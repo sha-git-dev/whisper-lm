@@ -4,11 +4,14 @@ mod capture;
 mod dock;
 mod engines;
 mod hotkeys;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
 mod models;
 mod servers;
 mod sync;
 
-use enigo::{Enigo, Keyboard, Settings};
 use serde::Serialize;
 use std::{
     fs,
@@ -100,7 +103,9 @@ async fn import_wav() -> Result<Option<StagedInfo>> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .add_filter(
             "Audio & Video",
-            &["wav", "mp4", "webm", "mkv", "mp3", "m4a", "ogg"],
+            &[
+                "wav", "mp4", "mov", "webm", "mkv", "mp3", "m4a", "aac", "aiff", "flac", "ogg",
+            ],
         )
         .pick_file()
         .await
@@ -209,7 +214,7 @@ async fn save_recording(app: AppHandle, id: String) -> Result<bool> {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if ext == "mp4" && audio::mux_video_with_audio(&vid, &wav_path, &mp4_path)? {
+            if matches!(ext.as_str(), "mp4" | "mov") && audio::mux_video_with_audio(&vid, &wav_path, &mp4_path)? {
                 return Ok(true);
             }
             if fs::rename(&vid, &mp4_path).is_ok() || fs::copy(&vid, &mp4_path).is_ok() {
@@ -296,18 +301,30 @@ fn remove_audio(app: AppHandle, id: String) -> Result<()> {
 
 #[tauri::command]
 fn copy_text(text: String) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::copy(&text);
+    #[cfg(not(target_os = "linux"))]
     arboard::Clipboard::new()
         .map_err(err)?
         .set_text(text)
         .map_err(err)
 }
 
+/// macOS asks people to allow each of these by hand. Windows doesn't, so it answers null.
 #[tauri::command]
-fn type_text(text: String) -> Result<()> {
-    Enigo::new(&Settings::default())
-        .map_err(err)?
-        .text(&text)
-        .map_err(err)
+fn permissions() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    return mac::permissions();
+    #[cfg(not(target_os = "macos"))]
+    serde_json::Value::Null
+}
+
+#[tauri::command]
+fn request_permission(kind: String) {
+    #[cfg(target_os = "macos")]
+    mac::request(&kind);
+    #[cfg(not(target_os = "macos"))]
+    let _ = kind;
 }
 
 #[tauri::command]
@@ -395,6 +412,12 @@ fn warmup_engines(app: AppHandle, model: String, cleanup_provider: Option<String
         _ => None,
     };
 
+    #[cfg(not(windows))]
+    if let Ok(dir) = data(&app) {
+        let id = model.clone();
+        std::thread::spawn(move || models::warm(&dir, &id));
+    }
+
     if let Some(path) = whisper_path {
         let app_w = app.clone();
         std::thread::spawn(move || {
@@ -423,6 +446,14 @@ fn show_main(app: &AppHandle) {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        let toggle = std::env::args().any(|a| a == "--toggle");
+        if linux::tell_running(if toggle { "toggle" } else { "open" }) {
+            return;
+        }
+        linux::prepare();
+    }
     tauri::Builder::default()
         .setup(|app| {
             let folder = data(app.handle()).map_err(std::io::Error::other)?;
@@ -436,6 +467,9 @@ fn main() {
                 return Ok(());
             }
             app.manage(lock);
+            servers::set_data_dir(folder);
+            #[cfg(target_os = "linux")]
+            linux::listen(app.handle().clone(), show_main);
             dock::create(app.handle())?;
 
             let open_item = MenuItemBuilder::with_id("open", "Open WhisperLM").build(app)?;
@@ -525,7 +559,8 @@ fn main() {
             waveform,
             reveal_recording,
             copy_text,
-            type_text,
+            permissions,
+            request_permission,
             paste_text,
             shortcut,
             sync::choose_backup_folder,
@@ -534,10 +569,12 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("Unable to start WhisperLM Preview")
-        .run(|_app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                servers::stop_all();
-            }
+        .run(|_app, event| match event {
+            tauri::RunEvent::Exit => servers::stop_all(),
+            // Clicking the icon in the Dock brings the closed window back.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => show_main(_app),
+            _ => {}
         });
 }
 

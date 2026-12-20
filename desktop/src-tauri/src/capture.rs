@@ -722,7 +722,25 @@ mod win32 {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+mod win32 {
+    use super::*;
+
+    pub fn friendly_app_name(app: &str) -> String {
+        app.trim().to_owned()
+    }
+
+    pub fn foreground_app_name() -> String {
+        crate::mac::remember_front_app();
+        crate::mac::front_app().map(|(_, name)| name).unwrap_or_default()
+    }
+
+    pub fn list_targets(with_previews: bool) -> Vec<CaptureTarget> {
+        crate::mac::list_targets(with_previews).unwrap_or_default()
+    }
+}
+
+#[cfg(target_os = "linux")]
 mod win32 {
     use super::*;
 
@@ -731,22 +749,11 @@ mod win32 {
     }
 
     pub fn foreground_app_name() -> String {
-        String::new()
+        crate::linux::front_app()
     }
 
-    pub fn list_targets(_with_previews: bool) -> Vec<CaptureTarget> {
-        vec![CaptureTarget {
-            id: "all_screens".into(),
-            kind: "all_screens".into(),
-            label: "Main Screen".into(),
-            subtitle: "Primary display".into(),
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-            window_title: None,
-            preview: None,
-        }]
+    pub fn list_targets(with_previews: bool) -> Vec<CaptureTarget> {
+        crate::linux::list_targets(with_previews)
     }
 }
 

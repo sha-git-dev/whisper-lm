@@ -1814,6 +1814,7 @@ a.hero-badge { text-decoration: none; transition: border-color 0.18s ease; }
 a.hero-badge:hover { border-color: rgba(123, 139, 255, 0.55); }
 a.hero-badge:focus-visible { outline: 2px solid var(--accent-indigo); outline-offset: 3px; }
 .rust-cta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.rust-files { margin: 16px 0 0; max-width: 620px; font-size: 14.5px; line-height: 1.6; color: var(--text-secondary); }
 .rust-looks { margin-bottom: 18px; }
 .rust-tabs { margin-bottom: 16px; }
 .rust-shot { display: block; width: 100%; height: auto; border-radius: 16px; border: 1px solid var(--border-subtle); }
@@ -1821,5 +1822,5 @@ a.hero-badge:focus-visible { outline: 2px solid var(--accent-indigo); outline-of
 .rust-side { grid-column: span 5; display: grid; gap: 18px; }
 .rust-side .bento-card { justify-content: flex-start; gap: 0; min-height: 0; }
 .rust-note { margin: 24px 0 0; max-width: 680px; font-size: 14.5px; line-height: 1.6; color: var(--text-secondary); }
-.rust-note a, .faq-item p a { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
+.rust-note a, .rust-files a, .faq-item p a { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 920px) { .rust-side { grid-column: span 12; } }

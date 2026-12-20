@@ -7,8 +7,10 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder,
 };
+#[cfg(not(target_os = "macos"))]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 // Fixed transparent canvas matching FlowPillWidget so morphing never resizes/jitters the OS window.
 const CANVAS_H: (f64, f64) = (300.0, 104.0); // bottom dock (w, h)
@@ -19,7 +21,7 @@ const ACTIVE_THICK: f64 = 34.0;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DockState {
-    pub status: String, // "idle" | "recording" | "busy" | "done" | "review" | "error" | "setup" | "loading"
+    pub status: String, // "idle" | "recording" | "busy" | "slow" | "done" | "review" | "error" | "setup" | "loading"
     pub theme: String,  // "Midnight" | "Glass" | "Comic" | "Paper"
     pub position: String, // "bottom" | "right" | "off"
     #[serde(default)]
@@ -304,8 +306,167 @@ fn start_cursor_watcher(app: AppHandle) {
     });
 }
 
+#[cfg(target_os = "macos")]
+use crate::mac::cursor;
+#[cfg(target_os = "linux")]
+use crate::linux::cursor;
+
+/// macOS counts in points, and every screen has its own number of pixels per point. X11 counts in pixels.
 #[cfg(not(target_os = "windows"))]
-fn start_cursor_watcher(_app: AppHandle) {}
+fn screen_at(window: &tauri::WebviewWindow, (x, y): (f64, f64)) -> Option<tauri::Monitor> {
+    window.available_monitors().ok()?.into_iter().find(|m| {
+        let k = if cfg!(target_os = "macos") { m.scale_factor() } else { 1.0 };
+        let left = m.position().x as f64 / k;
+        let top = m.position().y as f64 / k;
+        x >= left
+            && x < left + m.size().width as f64 / k
+            && y >= top
+            && y < top + m.size().height as f64 / k
+    })
+}
+
+/// Clicks and hovering only reach the visible part of the bar. Everything around it belongs to the app below.
+#[cfg(target_os = "linux")]
+fn shape(app: &AppHandle) {
+    use gtk::{cairo, prelude::{GtkWindowExt, WidgetExt}};
+    let Ok(snap) = meta().lock().map(|g| g.clone()) else {
+        return;
+    };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle
+            .get_webview_window("dock")
+            .and_then(|w| w.gtk_window().ok())
+        else {
+            return;
+        };
+        // GTK shrinks a window of fixed size to what its content asks for, and a web page asks for nothing.
+        let (w, h) = canvas_size(snap.position == "right");
+        if window.size_request() != (w as i32, h as i32) {
+            window.set_size_request(w as i32, h as i32);
+            let (x, y) = snap.origin;
+            window.move_((x as f64 / snap.scale) as i32, (y as f64 / snap.scale) as i32);
+        }
+        let (x0, y0, x1, y1) =
+            interactive_rect(snap.position == "right", &snap.status, snap.hovered);
+        let area = cairo::RectangleInt::new(
+            x0 as i32,
+            y0 as i32,
+            (x1 - x0) as i32,
+            (y1 - y0) as i32,
+        );
+        window.input_shape_combine_region(Some(&cairo::Region::create_rectangle(&area)));
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn place(dock: &tauri::WebviewWindow, x: i32, y: i32, w: u32, h: u32, _scale: f64) -> Result<()> {
+    dock.set_position(PhysicalPosition::new(x, y)).map_err(err)?;
+    dock.set_size(PhysicalSize::new(w, h)).map_err(err)
+}
+
+#[cfg(target_os = "macos")]
+fn place(dock: &tauri::WebviewWindow, x: i32, y: i32, w: u32, h: u32, scale: f64) -> Result<()> {
+    dock.set_position(tauri::LogicalPosition::new(x as f64 / scale, y as f64 / scale))
+        .map_err(err)?;
+    dock.set_size(tauri::LogicalSize::new(w as f64 / scale, h as f64 / scale))
+        .map_err(err)
+}
+
+/// Which part of the bar the cursor is on: "mic", "rec" or "" for none. A window that never takes the focus doesn't get
+/// hover events from macOS, so the bar is told from here.
+#[cfg(any(not(target_os = "windows"), test))]
+fn hover_part(right: bool, status: &str, hovered: bool, x: f64, y: f64) -> &'static str {
+    if status != "idle" {
+        return "";
+    }
+    let (ax, ay) = anchor_local(right);
+    let (along, across) = if right { (y - ay, x - ax) } else { (x - ax, y - ay) };
+    let reach = if hovered { 50.0 } else { 35.0 };
+    if along.abs() > reach || across.abs() > if hovered { 24.0 } else { 18.0 } {
+        ""
+    } else if along > 10.0 {
+        "rec"
+    } else {
+        "mic"
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn start_cursor_watcher(app: AppHandle) {
+    if POLL_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut last_screen_check = Instant::now();
+        let mut last_part = "";
+        loop {
+            std::thread::sleep(Duration::from_millis(28));
+            let snap = match meta().lock() {
+                Ok(g) => g.clone(),
+                Err(_) => continue,
+            };
+            if !snap.visible || snap.position == "off" {
+                continue;
+            }
+            let Some((cx, cy)) = cursor() else {
+                continue;
+            };
+            let Some(dock) = app.get_webview_window("dock") else {
+                continue;
+            };
+            let right = snap.position == "right";
+            let (lx, ly) = if cfg!(target_os = "macos") {
+                (cx - snap.origin.0 as f64 / snap.scale, cy - snap.origin.1 as f64 / snap.scale)
+            } else {
+                ((cx - snap.origin.0 as f64) / snap.scale, (cy - snap.origin.1 as f64) / snap.scale)
+            };
+            let (x0, y0, x1, y1) = interactive_rect(right, &snap.status, snap.hovered);
+            let inside = snap.dragging || (lx >= x0 && lx <= x1 && ly >= y0 && ly <= y1);
+            if inside != snap.interactive {
+                #[cfg(target_os = "macos")]
+                let _ = dock.set_ignore_cursor_events(!inside);
+                if let Ok(mut g) = meta().lock() {
+                    g.interactive = inside;
+                }
+            }
+            let part = hover_part(right, &snap.status, snap.hovered, lx, ly);
+            if part != last_part && !snap.dragging {
+                last_part = part;
+                let _ = app.emit_to("dock", "dock-hover", part);
+            }
+
+            if last_screen_check.elapsed() < Duration::from_millis(450) {
+                continue;
+            }
+            last_screen_check = Instant::now();
+            #[cfg(target_os = "macos")]
+            crate::mac::remember_front_app();
+            if snap.dragging || snap.hovered || snap.custom_pos.is_some() {
+                continue;
+            }
+            // Follow the screen in use, and make room when the Dock or the menu bar comes and goes.
+            if let Some(mon) = screen_at(&dock, (cx, cy)) {
+                let area = mon.work_area();
+                let scale = mon.scale_factor();
+                let (x, y, w, h) = geometry(
+                    (area.position.x, area.position.y),
+                    (area.size.width, area.size.height),
+                    scale,
+                    right,
+                );
+                if (x, y) != snap.origin || scale != snap.scale {
+                    let _ = place(&dock, x, y, w, h, scale);
+                    if let Ok(mut g) = meta().lock() {
+                        g.origin = (x, y);
+                        g.scale = scale;
+                        g.last_monitor_origin = Some((area.position.x, area.position.y));
+                    }
+                }
+            }
+        }
+    });
+}
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let builder =
@@ -321,11 +482,19 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             .visible_on_all_workspaces(true)
             .focused(false)
             .focusable(false);
-    #[cfg(target_os = "windows")]
     let builder = builder.transparent(true);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .accept_first_mouse(true)
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
     let win = builder.build()?;
     #[cfg(target_os = "windows")]
     win32_dock::set_click_through(&win, true);
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::make_panel(win.ns_window()?);
+        win.set_ignore_cursor_events(true)?;
+    }
     let _ = configure_dock(app.clone(), "bottom".to_owned());
     start_cursor_watcher(app.clone());
     let _ = win;
@@ -351,7 +520,7 @@ pub fn configure_dock(app: AppHandle, position: String) -> Result<()> {
         let cursor_mon = win32_dock::cursor_pos()
             .and_then(|(cx, cy)| dock.monitor_from_point(cx as f64, cy as f64).ok().flatten());
         #[cfg(not(target_os = "windows"))]
-        let cursor_mon: Option<tauri::Monitor> = None;
+        let cursor_mon = cursor().and_then(|p| screen_at(&dock, p));
 
         cursor_mon
             .or_else(|| {
@@ -395,9 +564,14 @@ pub fn configure_dock(app: AppHandle, position: String) -> Result<()> {
         g.interactive = false;
     }
 
-    dock.set_position(PhysicalPosition::new(x, y))
-        .map_err(err)?;
-    dock.set_size(PhysicalSize::new(w, h)).map_err(err)?;
+    #[cfg(target_os = "macos")]
+    place(&dock, x, y, w, h, scale)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        dock.set_position(PhysicalPosition::new(x, y))
+            .map_err(err)?;
+        dock.set_size(PhysicalSize::new(w, h)).map_err(err)?;
+    }
     #[cfg(target_os = "windows")]
     {
         win32_dock::place_and_show(&dock, x, y, w, h, true);
@@ -405,7 +579,10 @@ pub fn configure_dock(app: AppHandle, position: String) -> Result<()> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        dock.show().map_err(err)
+        dock.show().map_err(err)?;
+        #[cfg(target_os = "linux")]
+        shape(&app);
+        Ok(())
     }
 }
 
@@ -421,6 +598,8 @@ pub fn dock_hover(app: AppHandle, hovered: bool) -> Result<()> {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    shape(&app);
     let _ = app;
     Ok(())
 }
@@ -429,8 +608,14 @@ pub fn dock_hover(app: AppHandle, hovered: bool) -> Result<()> {
 pub fn dock_drag(app: AppHandle, dx: f64, dy: f64, dragging: bool) -> Result<()> {
     let dock = app.get_webview_window("dock").ok_or("Dock unavailable")?;
     let mut next_pos = None;
+    #[cfg(target_os = "macos")]
+    let mut scale = 1.0;
     if let Ok(mut g) = meta().lock() {
         g.dragging = dragging;
+        #[cfg(target_os = "macos")]
+        {
+            scale = g.scale;
+        }
         if dragging && (dx.abs() > 0.0 || dy.abs() > 0.0) {
             let x = g.origin.0 + (dx * g.scale).round() as i32;
             let y = g.origin.1 + (dy * g.scale).round() as i32;
@@ -440,6 +625,10 @@ pub fn dock_drag(app: AppHandle, dx: f64, dy: f64, dragging: bool) -> Result<()>
         }
     }
     if let Some((x, y)) = next_pos {
+        #[cfg(target_os = "macos")]
+        dock.set_position(tauri::LogicalPosition::new(x as f64 / scale, y as f64 / scale))
+            .map_err(err)?;
+        #[cfg(not(target_os = "macos"))]
         dock.set_position(PhysicalPosition::new(x, y))
             .map_err(err)?;
     }
@@ -564,6 +753,8 @@ pub fn dock_state(app: AppHandle, state: DockState) -> Result<()> {
         g.status = state.status.clone();
         g.meeting_active = state.meeting_active;
     }
+    #[cfg(target_os = "linux")]
+    shape(&app);
     app.emit_to("dock", "dock-state", state).map_err(err)
 }
 
@@ -587,6 +778,17 @@ mod tests {
             geometry((1920, -500), (2560, 1400), 1.5, true),
             (4030, 57, 450, 285)
         );
+    }
+
+    #[test]
+    fn hover_finds_the_button_under_the_cursor() {
+        let (ax, ay) = anchor_local(false);
+        assert_eq!(hover_part(false, "idle", false, ax, ay), "mic");
+        assert_eq!(hover_part(false, "idle", true, ax + 28.0, ay), "rec");
+        assert_eq!(hover_part(false, "idle", true, ax, ay - 60.0), "");
+        assert_eq!(hover_part(false, "recording", true, ax, ay), "");
+        let (ax, ay) = anchor_local(true);
+        assert_eq!(hover_part(true, "idle", true, ax, ay + 28.0), "rec");
     }
 
     #[test]

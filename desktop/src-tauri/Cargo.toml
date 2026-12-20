@@ -1,13 +1,13 @@
 [package]
 name = "whisperlm-desktop"
-version = "0.3.0-preview.4"
+version = "0.3.0-preview.5"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,10 +19,25 @@ sha2 = "0.10"
 sysinfo = "0.37"
 fs2 = "0.4"
 arboard = "3"
-enigo = "0.6"
 rfd = "0.15"
 rubato = "0.16"
 tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+enigo = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+x11rb = { version = "0.13", features = ["randr", "xtest"] }
+
+# Apple's own chips run Whisper on the graphics part, through Metal.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
+
 [profile.dev]
 debug = 0
 [profile.release]

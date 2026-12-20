@@ -430,8 +430,20 @@ fn files_for(kind: &str) -> Option<(PathBuf, PathBuf)> {
     }
 }
 
+/// Apps opened from the Finder don't see the folders a terminal does, so look where FFmpeg is usually put.
+pub fn ffmpeg() -> Command {
+    #[cfg(target_os = "macos")]
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+        let file = std::path::Path::new(dir).join("ffmpeg");
+        if file.is_file() {
+            return Command::new(file);
+        }
+    }
+    Command::new("ffmpeg")
+}
+
 pub fn ffmpeg_available() -> bool {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = ffmpeg();
     cmd.arg("-version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -444,16 +456,32 @@ pub fn ffmpeg_available() -> bool {
     cmd.status().is_ok_and(|s| s.success())
 }
 
+/// Wayland keeps the screen away from programs like FFmpeg.
+fn can_film() -> bool {
+    #[cfg(target_os = "linux")]
+    return !crate::linux::wayland();
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
 pub fn available() -> serde_json::Value {
     let (_, gpu_name) = crate::servers::detect_vulkan_gpu();
     let has_whisper_server = crate::servers::whisper_server_bin().is_some();
     let has_llama_server = crate::servers::llama_server_bin().is_some();
+    #[cfg(target_os = "linux")]
+    let toggle_command = crate::linux::toggle_command();
+    #[cfg(not(target_os = "linux"))]
+    let toggle_command: Option<String> = None;
     serde_json::json!({
+        "toggleCommand": toggle_command,
         "vulkan": files_for("vulkan").is_some() || (has_whisper_server && crate::servers::vulkan_model_path("vulkan").is_some()),
         "vulkanLarge": files_for("vulkan-large").is_some() || (has_whisper_server && crate::servers::vulkan_model_path("vulkan-large").is_some()),
         "vulkanServer": has_whisper_server,
         "qwen": files_for("qwen").is_some() || (has_llama_server && crate::servers::qwen_model_path().is_some()),
+        "qwenEngine": has_llama_server,
         "ffmpeg": ffmpeg_available(),
+        "screenVideo": cfg!(target_os = "macos") || (can_film() && ffmpeg_available()),
+        "metal": models::METAL,
         "gpuName": gpu_name,
     })
 }
@@ -606,8 +634,10 @@ fn build_edit_system_prompt(
 fn complete_qwen(system: &str, user: &str, summary: bool) -> Result<String> {
     // Fast path: keep persistent Vulkan GPU llama-server warm in VRAM (~140 ms per cleanup!).
     if crate::servers::llama_server_bin().is_some() && crate::servers::qwen_model_path().is_some() {
-        if let Ok(cleaned) = crate::servers::complete_via_llama_server(system, user, summary) {
-            return Ok(cleaned);
+        match crate::servers::complete_via_llama_server(system, user, summary) {
+            Ok(cleaned) => return Ok(cleaned),
+            Err(e) if cfg!(target_os = "macos") => return Err(e),
+            Err(_) => {}
         }
     }
 
