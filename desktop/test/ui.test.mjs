@@ -1,0 +1,445 @@
+import { build } from "esbuild";
+import { JSDOM } from "jsdom";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as wait } from "node:timers/promises";
+
+const result = await build({
+  entryPoints: ["src/main.tsx"],
+  bundle: true,
+  write: false,
+  format: "iife",
+  loader: { ".css": "empty", ".ttf": "empty" },
+  define: { "process.env.NODE_ENV": '"production"' },
+  plugins: [
+    {
+      name: "test-bridge",
+      setup(builder) {
+        builder.onResolve({ filter: /^@tauri-apps/ }, (args) => ({
+          path: args.path,
+          namespace: "mock",
+        }));
+        builder.onLoad({ filter: /.*/, namespace: "mock" }, () => ({
+          contents: `
+            export const invoke = (...args) => window.command(...args);
+            export const listen = async (event, cb) => {
+              window.__listeners = window.__listeners || {};
+              window.__listeners[event] = window.__listeners[event] || [];
+              window.__listeners[event].push(cb);
+              return () => {
+                window.__listeners[event] = (window.__listeners[event] || []).filter(fn => fn !== cb);
+              };
+            };
+          `,
+        }));
+      },
+    },
+  ],
+});
+
+const ui = result.outputFiles[0].text;
+
+async function setup(t, opts = {}) {
+  const url = opts.dock ? "http://localhost/?view=dock" : "http://localhost/";
+  const dom = new JSDOM('<div id="root"></div>', {
+    url,
+    runScripts: "outside-only",
+  });
+  const { window: w } = dom;
+  t.after(() => w.close());
+
+  w.URL.createObjectURL = () => "blob:mock-media";
+  w.URL.revokeObjectURL = () => {};
+  if (opts.storage) {
+    for (const [k, v] of Object.entries(opts.storage)) {
+      w.localStorage.setItem(k, JSON.stringify(v));
+    }
+  }
+
+  const calls = [];
+  const hw = opts.hw || {
+    platform: "windows",
+    arch: "x86_64",
+    free: 300e6,
+    ram: 4 * 2 ** 30,
+    cores: 2,
+    ready: [],
+    engines: { vulkan: false, vulkanLarge: false, qwen: false, ffmpeg: true },
+    devices: ["USB Studio Mic"],
+    drives: [],
+    legacyAvailable: false,
+    models: [
+      {
+        id: "tiny",
+        name: "Whisper Tiny",
+        file: "ggml-tiny.bin",
+        note: "Fastest",
+        ram: 4,
+        bytes: 77691713,
+      },
+      {
+        id: "small",
+        name: "Whisper Small",
+        file: "ggml-small.bin",
+        note: "Stronger",
+        ram: 8,
+        bytes: 487601967,
+      },
+    ],
+  };
+
+  w.command = async (name, args) => {
+    calls.push([name, args]);
+    if (name === "hardware") return hw;
+    if (name === "download") hw.ready.push(args.id);
+    if (name === "import_wav" || name === "finish") {
+      return { seconds: 9, hasVideo: !!opts.hasVideo };
+    }
+    if (name === "save_recording") return !!opts.hasVideo;
+    if (name === "playback" || name === "playback_video") {
+      return new Uint8Array([1, 2, 3, 4]).buffer;
+    }
+    if (name === "waveform") return [0.2, 0.8, 0.5, 0.9, 0.3];
+    if (name === "list_capture_targets") {
+      return [
+        {
+          id: "all_screens",
+          kind: "all_screens",
+          label: "All Screens",
+          subtitle: "2 displays · 3840×1080",
+          x: 0,
+          y: 0,
+          width: 3840,
+          height: 1080,
+          preview: "data:image/bmp;base64,Qk0=",
+        },
+        {
+          id: "screen-1",
+          kind: "screen",
+          label: "Screen 1 (Main)",
+          subtitle: "1920×1080",
+          x: 0,
+          y: 0,
+          width: 1920,
+          height: 1080,
+          preview: "data:image/bmp;base64,Qk0=",
+        },
+        {
+          id: "win-101",
+          kind: "window",
+          label: "VS Code — WhisperLM",
+          subtitle: "1280×800",
+          x: 100,
+          y: 100,
+          width: 1280,
+          height: 800,
+          windowTitle: "WhisperLM - Visual Studio Code",
+          preview: "data:image/bmp;base64,Qk0=",
+        },
+      ];
+    }
+    if (name === "transcribe") return opts.transcript || "Hello WhisperLM world";
+    if (name === "edit_text") {
+      return args.summary
+        ? "Overview\nTeam aligned on Rust release."
+        : "Hello, WhisperLM world.";
+    }
+  };
+
+  const emit = async (event, payload) => {
+    const fns = w.__listeners?.[event] || [];
+    for (const fn of fns) fn({ payload });
+    await wait(45);
+  };
+
+  w.eval(ui);
+
+  const find = (s) =>
+    [...w.document.querySelectorAll("button,summary")].find(
+      (el) => el.textContent.trim() === s,
+    );
+  const click = async (s) => {
+    const el = find(s);
+    assert.ok(el, "Missing control: " + s);
+    assert.ok(!el.disabled, "Control disabled: " + s);
+    el.click();
+    await wait(45);
+  };
+  const input = async (selector, value) => {
+    const el = w.document.querySelector(selector);
+    assert.ok(el, "Missing input: " + selector);
+    const proto =
+      el.tagName === "SELECT"
+        ? w.HTMLSelectElement.prototype
+        : w.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+    el.dispatchEvent(new w.Event("input", { bubbles: true }));
+    el.dispatchEvent(new w.Event("change", { bubbles: true }));
+    await wait(25);
+  };
+
+  if (!opts.dock) {
+    for (let i = 0; i < 30 && !find("Download"); i++) await wait(20);
+  } else {
+    await wait(40);
+  }
+  return { w, calls, find, click, input, emit };
+}
+
+test("small hardware recommendation, explicit model labels, local dictation and collapsed coffee", async (t) => {
+  const { w, calls, click } = await setup(t);
+  assert.match(
+    w.document.querySelector(".choice").textContent,
+    /Whisper Tiny.*ggml-tiny\.bin.*Recommended/,
+  );
+  // Small model doesn't fit in 300 MB free space, so Download button is disabled.
+  const choiceBtns = [...w.document.querySelectorAll(".choice button")];
+  assert.ok(choiceBtns[1].disabled);
+
+  // Floating dock initializes on bottom edge automatically.
+  assert.ok(
+    calls.some(
+      ([name, args]) => name === "configure_dock" && args.position === "bottom",
+    ),
+  );
+
+  await click("Download");
+  await click("Go to Home");
+  // Header pill shows explicit human-readable model name.
+  assert.match(
+    w.document.querySelector(".pill").textContent,
+    /Whisper Tiny/,
+  );
+
+  await click("Start dictation");
+  await click("Stop");
+  assert.match(w.document.body.textContent, /Hello WhisperLM world/);
+  // Home stats strip shows total word count (3 words), 1 dictation, 1 day, and 30-day chart.
+  assert.match(w.document.querySelector(".midnight-strip").textContent, /3\s*words.*1\s*dictation.*1\s*day/s);
+  assert.equal(w.document.querySelectorAll(".days-slot").length, 30);
+  assert.match(w.document.querySelector(".bucket-heading").textContent, /Today/);
+  // Clicking a dictation row copies it immediately.
+  w.document.querySelector(".home-row").click();
+  await wait(25);
+  assert.ok(calls.some(([name, args]) => name === "copy_text" && args.text === "Hello WhisperLM world"));
+  assert.equal(
+    calls.find(([name]) => name === "transcribe")[1].allowUpload,
+    false,
+  );
+
+  await click("About");
+  const details = w.document.querySelector("details");
+  assert.equal(details.open, false);
+  await click("Buy me a coffee");
+  await click("Ethereum");
+  assert.equal(details.open, true);
+  assert.match(details.querySelector("code").textContent, /^0x/);
+  // Personal name must not appear anywhere in About.
+  assert.doesNotMatch(w.document.body.textContent, /\bBLOS\b/i);
+});
+
+test("cloud providers (Gemini, OpenAI, Groq) & Custom API require approval and never persist keys", async (t) => {
+  const { w, calls, click, input } = await setup(t);
+
+  // Built-in Google Gemini option
+  await click("Use Gemini");
+  await input("[type=password]", "gemini-secret-123");
+  await click("Go to Home");
+  await click("Import WAV");
+  assert.ok(!calls.some(([name]) => name === "transcribe"));
+  await click("Discard");
+  await click("Import WAV");
+  await click("Send to Google Gemini");
+  const geminiCall = calls.find(([name]) => name === "transcribe");
+  assert.equal(geminiCall[1].model, "gemini");
+  assert.equal(geminiCall[1].allowUpload, true);
+  assert.equal(geminiCall[1].apiKey, "gemini-secret-123");
+  assert.ok(!JSON.stringify(w.localStorage).includes("gemini-secret-123"));
+
+  // Custom API (bring your own API)
+  await click("Settings");
+  await click("Use Custom API");
+  await click("Fireworks Whisper");
+  await input("#custom-key", "custom-api-secret-999");
+  await click("Go to Home");
+  assert.match(
+    w.document.querySelector(".pill").textContent,
+    /Fireworks Whisper · whisper-v3-turbo/,
+  );
+  await click("Import WAV");
+  await click("Send to Fireworks Whisper");
+  const customCall = calls.filter(([name]) => name === "transcribe").at(-1);
+  assert.equal(customCall[1].model, "custom");
+  assert.equal(customCall[1].customApi.format, "openai");
+  assert.equal(customCall[1].customApi.model, "whisper-v3-turbo");
+  assert.match(customCall[1].customApi.endpoint, /^https:\/\/audio-turbo/);
+  assert.ok(!JSON.stringify(w.localStorage).includes("custom-api-secret-999"));
+});
+
+test("floating FlowPill dock morphs idle -> hover tooltip -> 11 voice bars -> busy spinner and context menu", async (t) => {
+  const { w, calls, emit } = await setup(t, { dock: true });
+  assert.ok(w.document.documentElement.classList.contains("floating"));
+  assert.ok(
+    calls.some(([name, args]) => name === "dock_action" && args.action === "ready"),
+  );
+
+  // Idle starts as the tiny outlined capsule (not hovered)
+  const stage = w.document.querySelector(".pill-stage");
+  assert.ok(w.document.querySelector(".pill-capsule.state-idle"));
+  assert.ok(!w.document.querySelector(".pill-hover-group.show"));
+
+  // Hover reveals Mic + Record controls + "Dictate Ctrl + Win" tooltip
+  const anchor = w.document.querySelector(".pill-anchor");
+  anchor.dispatchEvent(new w.MouseEvent("mouseover", { bubbles: true }));
+  await wait(80);
+  assert.ok(w.document.querySelector(".pill-hover-group.show"));
+  assert.match(w.document.querySelector(".pill-tip").textContent, /Dictate.*Ctrl \+ Win/);
+
+  // Listening state morphs into 11 voice bars + theme + right-edge orientation
+  await emit("dock-state", {
+    status: "recording",
+    theme: "Comic",
+    position: "right",
+    meetingActive: false,
+    hotkeyLabel: "Ctrl + Win",
+  });
+  assert.ok(stage.classList.contains("pill-Comic"));
+  assert.ok(stage.classList.contains("vertical"));
+  assert.equal(w.document.querySelectorAll(".pill-bars i").length, 11);
+
+  // Busy state adds 8-spoke spinner
+  await emit("dock-state", {
+    status: "busy",
+    theme: "Comic",
+    position: "right",
+    meetingActive: false,
+    hotkeyLabel: "Ctrl + Win",
+  });
+  assert.ok(w.document.querySelector(".pill-spinner"));
+  assert.equal(w.document.querySelectorAll(".pill-spinner line").length, 8);
+
+  // Right-click opens native context menu
+  stage.dispatchEvent(new w.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  await wait(20);
+  assert.ok(calls.some(([name]) => name === "dock_menu"));
+});
+
+test("meetings inline video player, waveform, summaries, dictionary Yes/No and theme switching", async (t) => {
+  const { w, calls, click } = await setup(t, {
+    hasVideo: true,
+    transcript: "Project WhisperLM and Qwen3 discussed. WhisperLM rocks.",
+    hw: {
+      platform: "windows",
+      arch: "x86_64",
+      free: 5e9,
+      ram: 16 * 2 ** 30,
+      cores: 8,
+      ready: ["tiny"],
+      engines: { vulkan: true, vulkanLarge: true, qwen: true, ffmpeg: true },
+      devices: ["Studio Mic"],
+      drives: [],
+      legacyAvailable: false,
+      models: [
+        {
+          id: "tiny",
+          name: "Whisper Tiny",
+          file: "ggml-tiny.bin",
+          ram: 4,
+          bytes: 77691713,
+        },
+      ],
+    },
+  });
+
+  // Switch theme to Comic and verify root class updates.
+  await click("ComicSunny ink sheet with colorful folder tabs.");
+  assert.ok(w.document.querySelector(".app.Comic"));
+
+  // Local Vulkan GPU model auto-selects when installed on Windows.
+  assert.match(w.document.querySelector(".choice").textContent, /Whisper Large v3 Turbo · Vulkan GPU/);
+  assert.match(w.document.querySelector(".choice button").textContent, /Active/);
+
+  // Record a meeting with screen/app preview picker + video + summarize using Qwen.
+  await click("Meetings");
+  const screenBox = [...w.document.querySelectorAll("input[type=checkbox]")].at(-1);
+  screenBox.click();
+  await wait(60);
+  assert.ok(w.document.querySelector(".capture-picker"), "Capture picker should appear");
+  assert.equal(w.document.querySelectorAll(".capture-card").length, 3);
+  assert.ok(w.document.querySelector(".capture-card img"), "Thumbnails should render");
+  await click("Active apps");
+  assert.equal(w.document.querySelectorAll(".capture-card").length, 1);
+  assert.match(w.document.querySelector(".capture-card").textContent, /VS Code/);
+  w.document.querySelector(".capture-card").click();
+  await wait(25);
+  await click("Record meeting");
+  const startCall = calls.filter(([name]) => name === "start").at(-1);
+  assert.equal(startCall[1].screenTarget.id, "win-101");
+  await click("Stop recording");
+  await wait(50);
+
+  assert.ok(w.document.querySelector("video"), "Inline video player should render");
+  assert.ok(
+    w.document.querySelector(".waveform-box"),
+    "Interactive waveform should render",
+  );
+  await click("Summarize");
+  await wait(40);
+  assert.match(
+    w.document.body.textContent,
+    /Team aligned on Rust release/,
+  );
+
+  // Dictionary shows repeated term suggestion at top with Yes/No controls,
+  // and Comic Home shows the starburst word count badge.
+  await click("Home");
+  await click("Start dictation");
+  await click("Stop");
+  assert.ok(w.document.querySelector(".comic-burst"), "Comic Home should show starburst word count");
+  assert.match(w.document.querySelector(".comic-burst").textContent, /words!/);
+  await click("Dictionary");
+  assert.match(w.document.querySelector(".suggest-card").textContent, /WhisperLM/);
+  await click("Yes");
+  assert.match(w.document.querySelector(".term").textContent, /WhisperLM/);
+});
+
+test("auto-upgrades legacy CPU small selection to Vulkan GPU and warms servers", async (t) => {
+  const { w, calls } = await setup(t, {
+    storage: { model: "small" },
+    hw: {
+      platform: "windows",
+      arch: "x86_64",
+      free: 5e9,
+      ram: 16 * 2 ** 30,
+      cores: 8,
+      ready: ["small"],
+      engines: {
+        vulkan: true,
+        vulkanLarge: true,
+        vulkanServer: true,
+        qwen: true,
+        ffmpeg: true,
+        gpuName: "AMD Radeon RX 9070 XT",
+      },
+      devices: ["Studio Mic"],
+      drives: [],
+      legacyAvailable: false,
+      models: [
+        {
+          id: "small",
+          name: "Whisper Small",
+          file: "ggml-small.bin",
+          ram: 8,
+          bytes: 487601967,
+        },
+      ],
+    },
+  });
+  await wait(50);
+  assert.equal(JSON.parse(w.localStorage.getItem("model")), "vulkan");
+  assert.ok(
+    calls.some(([name, args]) => name === "warmup_engines" && args.model === "vulkan"),
+    "Should pre-warm Vulkan GPU server on startup",
+  );
+  assert.match(w.document.body.textContent, /AMD Radeon RX 9070 XT/);
+});

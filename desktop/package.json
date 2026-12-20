@@ -1,0 +1,28 @@
+{
+  "name": "whisperlm-desktop",
+  "private": true,
+  "version": "0.3.0-preview.4",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "test": "node --test test/ui.test.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "lucide-react": "^0.577.0",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "esbuild": "^0.25.12",
+    "jsdom": "^26.1.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9",
+    "vite": "^7"
+  }
+}

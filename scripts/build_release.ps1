@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.2.5"
+    [string]$Version = "0.2.7"
 )
 
 $ErrorActionPreference = "Continue"
@@ -75,12 +75,12 @@ Write-Host "Packaging WhisperLM.exe with PyInstaller..."
     --exclude-module PySide6.QtWebEngineWidgets `
     --exclude-module PySide6.QtPdf `
     --exclude-module PySide6.QtPdfWidgets `
-    --exclude-module PySide6.QtQml `
-    --exclude-module PySide6.QtQuick `
+    --collect-data whisper_lm.hub `
+    --hidden-import PySide6.QtMultimedia `
+    --hidden-import PySide6.QtQuickControls2 `
     --exclude-module PySide6.QtQuickWidgets `
     --exclude-module PySide6.Qt3DCore `
     --exclude-module PySide6.Qt3DRender `
-    --exclude-module PySide6.QtMultimedia `
     --exclude-module PySide6.QtMultimediaWidgets `
     --exclude-module tkinter `
     --exclude-module unittest `
@@ -96,6 +96,8 @@ Copy-Item -Recurse -Force (Join-Path $Root "bin") (Join-Path $AppDist "bin")
 New-Item -ItemType Directory -Force -Path (Join-Path $AppDist "models") | Out-Null
 Copy-Item -Force (Join-Path $Root "models\silero_vad.onnx") (Join-Path $AppDist "models\silero_vad.onnx")
 Copy-Item -Force (Join-Path $Root "README.md") (Join-Path $AppDist "README.md")
+Copy-Item -Force (Join-Path $Root "LICENSE") (Join-Path $AppDist "LICENSE.txt")
+Copy-Item -Force (Join-Path $Root "THIRD_PARTY_NOTICES.md") (Join-Path $AppDist "THIRD_PARTY_NOTICES.md")
 
 $ZipName = "WhisperLM-Windows-x64.zip"
 $ZipPath = Join-Path $ReleaseDir $ZipName

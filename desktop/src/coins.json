@@ -1,0 +1,44 @@
+[
+  {
+    "symbol": "BTC",
+    "name": "Bitcoin",
+    "address": "bc1qq0lvs3ex4zzg8tyenzejee6navz4datcd59xpg",
+    "note": "BTC on the Bitcoin network."
+  },
+  {
+    "symbol": "ETH",
+    "name": "Ethereum",
+    "address": "0x17480285997904970F1E9a041DEDd0176E56587C",
+    "note": "ETH on Ethereum, Base or Optimism. USDT or USDC on Ethereum, BNB Chain or Polygon."
+  },
+  {
+    "symbol": "SOL",
+    "name": "Solana",
+    "address": "67q1myucwysH8We3BJMdXTZVoaxef8CNf5xe4q5RVuuQ",
+    "note": "SOL, USDC or USDT on the Solana network."
+  },
+  {
+    "symbol": "TRX",
+    "name": "Tron",
+    "address": "TLJyEdtM6L5PPm6kupNrk7h2LzHugZbWAA",
+    "note": "USDT (TRC-20) or TRX on the Tron network."
+  },
+  {
+    "symbol": "LTC",
+    "name": "Litecoin",
+    "address": "LW1qKQCfDUrWmZfW2qjVpd6xCNLC9toe7u",
+    "note": "LTC on the Litecoin network."
+  },
+  {
+    "symbol": "DOGE",
+    "name": "Dogecoin",
+    "address": "DHysenCoZiSMwUtuFsGQULxJ9VLjxf6G2k",
+    "note": "DOGE on the Dogecoin network."
+  },
+  {
+    "symbol": "XRP",
+    "name": "XRP",
+    "address": "rqqxvvYKpdCAXyoU2GeMcpDXwhZxAyWhN",
+    "note": "XRP Ledger, no destination tag needed. The first payment has to be at least 1 XRP."
+  }
+]

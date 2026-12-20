@@ -1,6 +1,7 @@
 """Tests for LLM cleanup prompting and response parsing."""
 
 from whisper_lm.cleanup import (
+    restore_lost_punctuation,
     LlmCleanupClient,
     build_cleanup_system_prompt,
     extract_transcript_only,
@@ -144,3 +145,33 @@ def test_summarize_meeting_transcript_single_and_map_reduce(monkeypatch) -> None
     long_summary = client.summarize_meeting_transcript(long_transcript, title="Deep Dive")
     assert "Merged overview." in long_summary
     assert len(prompts_seen) >= 4
+
+
+def test_restore_lost_punctuation_copies_marks_from_the_transcript() -> None:
+    raw = "Hey, I'm running ten minutes late. Can you start without me?"
+    assert restore_lost_punctuation(raw, "Hey I'm running ten minutes late can you start without me") == raw
+
+
+def test_restore_lost_punctuation_skips_removed_fillers() -> None:
+    raw = "Um, hey, I'm stuck in, uh, traffic. Can you feed the cat?"
+    dropped = "hey I'm stuck in traffic can you feed the cat"
+    assert restore_lost_punctuation(raw, dropped) == "Hey, I'm stuck in traffic. Can you feed the cat?"
+
+
+def test_restore_lost_punctuation_handles_arabic_marks_and_line_breaks() -> None:
+    raw = "[00:01] You: مرحبا عمر، كيف الحال؟\n\n[00:04] Speaker 1: Good, thanks. And you?"
+    dropped = "[00:01] You: مرحبا عمر كيف الحال\n\n[00:04] Speaker 1: Good thanks and you"
+    assert restore_lost_punctuation(raw, dropped) == raw
+
+
+def test_restore_lost_punctuation_leaves_good_or_unpunctuated_text_alone() -> None:
+    assert restore_lost_punctuation("Um, yes. I agree.", "Yes, I agree.") == "Yes, I agree."
+    assert restore_lost_punctuation("open the door please", "Open the door please") == "Open the door please"
+    # A reply about something else entirely has nothing to line up with, so it only gains the final mark.
+    assert restore_lost_punctuation("See you at nine.", "Goodbye") == "Goodbye."
+
+
+def test_clean_repairs_a_reply_that_dropped_all_punctuation(monkeypatch) -> None:
+    client = LlmCleanupClient(AppConfig())
+    monkeypatch.setattr(client, "_chat_completion", lambda **_k: "Hey I'm outside which door do I use")
+    assert client.clean("Hey, I'm outside. Which door do I use?") == "Hey, I'm outside. Which door do I use?"

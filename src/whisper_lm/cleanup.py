@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 
 import httpx
@@ -11,6 +12,8 @@ from whisper_lm.injector import WindowContext
 
 _FILLER_ONLY_RE = re.compile(r"^[\s.,!?;:\-—…\"'()\[\]،؛؟]+$")
 _HAS_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+_SENTENCE_END_RE = re.compile(r"[.?!\u061F\u2026](?=$|\s)")
+_TRAILING_MARKS_RE = re.compile(r"[,.;:?!\u060C\u061B\u061F\u2026]+$")
 
 
 def build_cleanup_system_prompt(config: AppConfig, context: WindowContext | None = None) -> str:
@@ -97,6 +100,49 @@ def extract_transcript_only(text: str) -> str:
     ):
         cleaned = cleaned[1:-1].strip()
     return cleaned
+
+
+def restore_lost_punctuation(raw: str, cleaned: str) -> str:
+    """Copy punctuation back from *raw* when the model returned text with all of it removed.
+
+    The small local model sometimes answers an already clean "Hey, I'm late. Can you start?" with
+    every mark stripped. Only acts when the transcript had sentence endings and the reply has none.
+    """
+    if not cleaned or not _SENTENCE_END_RE.search(raw) or _SENTENCE_END_RE.search(cleaned):
+        return cleaned
+
+    def _key(token: str) -> str:
+        return re.sub(r"\W+", "", token).casefold()
+
+    raw_words = raw.split()
+    spans = list(re.finditer(r"\S+", cleaned))
+    words = [m.group() for m in spans]
+    matcher = difflib.SequenceMatcher(None, [_key(w) for w in raw_words], [_key(w) for w in words], autojunk=False)
+    for block in matcher.get_matching_blocks():
+        for k in range(block.size):
+            marks = _TRAILING_MARKS_RE.search(raw_words[block.a + k])
+            if marks is None or _TRAILING_MARKS_RE.search(words[block.b + k]):
+                continue
+            # A comma next to a removed "um" belonged to the hesitation, so it goes too.
+            if k + 1 < block.size or _SENTENCE_END_RE.search(marks.group()):
+                words[block.b + k] += marks.group()
+
+    final = _TRAILING_MARKS_RE.search(raw_words[-1])
+    if final and not _TRAILING_MARKS_RE.search(words[-1]):
+        words[-1] += final.group()
+
+    starts_sentence = True
+    for i, word in enumerate(words):
+        if starts_sentence and word[0].islower() and word[1:] == word[1:].lower():
+            words[i] = word[0].upper() + word[1:]
+        starts_sentence = bool(_SENTENCE_END_RE.search(word))
+
+    pieces: list[str] = []
+    cursor = 0
+    for match, word in zip(spans, words):
+        pieces += [cleaned[cursor : match.start()], word]
+        cursor = match.end()
+    return "".join(pieces) + cleaned[cursor:]
 
 
 def split_transcript_chunks(text: str, max_chars: int = 2200) -> list[str]:
@@ -258,7 +304,7 @@ class LlmCleanupClient:
         if raw_reply is None:
             return stripped
         cleaned = extract_transcript_only(raw_reply)
-        return cleaned if cleaned else stripped
+        return restore_lost_punctuation(stripped, cleaned) if cleaned else stripped
 
     def clean(self, raw_text: str, context: WindowContext | None = None) -> str:
         """Clean raw ASR output; falls back to raw_text on empty/error responses."""

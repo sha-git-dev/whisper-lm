@@ -1,0 +1,4 @@
+module WhisperLM
+singleton T 1.0 T.qml
+singleton Bus 1.0 Bus.qml
+singleton Room 1.0 Room.qml

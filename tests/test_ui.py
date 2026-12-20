@@ -645,3 +645,49 @@ def test_meeting_audio_bar_visibility_playback_and_setting(tmp_path, monkeypatch
 
     app.processEvents()
     hub.close()
+
+
+def test_meeting_tabs_and_actions_sit_in_separate_rows() -> None:
+    app = QApplication.instance() or QApplication([])
+    hub = FlowHubWindow(AppConfig(), on_save_config=lambda _c: None, on_copy_text=lambda _t: None)
+    try:
+        record = MeetingRecord(
+            id="m1", title="Site launch", app_name="Zoom", started_at="2026-12-15 10:00", ended_at="2026-12-15 10:30",
+            duration_seconds=1800, raw_transcript="[00:00] You: Hi.", summary="Overview\nShort call.", status="completed",
+        )
+        hub.resize(1280, 650)
+        hub.show()
+        hub.meetings_updated.emit([record])
+        hub._switch_page(1)
+        hub._btn_play_video.setVisible(True)
+        app.processEvents()
+        tabs = [hub._btn_view_summary, hub._btn_view_cleaned, hub._btn_view_raw]
+        actions = [hub._btn_play_video, hub._btn_summarize_meeting, hub._btn_copy_meeting, hub._btn_delete_meeting]
+        squeezed = [(b.text(), b.width()) for b in tabs + actions if b.width() < b.sizeHint().width()]
+        assert not squeezed, f"cut-off labels: {squeezed}"
+        # One row cannot hold both groups, so the actions sit below the text.
+        assert min(b.y() for b in actions) > hub._detail_body.y() > max(b.y() for b in tabs)
+    finally:
+        hub.close()
+
+
+def test_settings_cards_and_danger_button_keep_their_fill() -> None:
+    """An unscoped "background: transparent" on the page wiped the fill of every card, button and dropdown list."""
+    app = QApplication.instance() or QApplication([])
+    hub = FlowHubWindow(AppConfig(cloud_backup_mode="off"), lambda _c: None, lambda _t: None)
+    hub.resize(980, 760)
+    hub.show()
+    hub._switch_page(3)
+    hub._data_panel.show()
+    app.processEvents()
+
+    def fill(widget, x: int, y: int) -> str:
+        return widget.grab().toImage().pixelColor(x, y).name()
+
+    button = hub._clear_history_btn
+    assert fill(button, 8, button.height() // 2) == "#1d0d11"
+    assert fill(hub._data_panel, hub._data_panel.width() // 2, 6) == "#0b0b0f"
+    popup = hub._hold_combo.view().window()
+    popup.resize(240, 120)
+    assert fill(popup, 230, 60) == "#0b0b0f"
+    hub.close()

@@ -11,10 +11,12 @@
     />
     <meta
       name="description"
-      content="WhisperLM: 100% local push-to-talk dictation, automatic meeting recording, speaker separation, and instant AI summaries powered by your own GPU on Windows."
+      content="WhisperLM: push-to-talk dictation, meeting recording, speaker labels and AI summaries for Windows. Speech recognition runs on your own PC, in English and Arabic. Free."
     />
     <meta name="theme-color" content="#0b0b0d" />
     <link rel="canonical" href="https://sharif-git-dev.github.io/whisper-lm/" />
+    <link rel="alternate" hreflang="en" href="https://sharif-git-dev.github.io/whisper-lm/" />
+    <link rel="alternate" hreflang="x-default" href="https://sharif-git-dev.github.io/whisper-lm/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="WhisperLM" />
     <meta property="og:title" content="WhisperLM — Private voice dictation that runs on your PC" />
@@ -34,10 +36,21 @@
         "name": "WhisperLM",
         "operatingSystem": "Windows 10, Windows 11",
         "applicationCategory": "ProductivityApplication",
-        "softwareVersion": "0.2.5",
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
         "downloadUrl": "https://github.com/sharif-git-dev/whisper-lm/releases/latest",
         "url": "https://sharif-git-dev.github.io/whisper-lm/"
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoObject",
+        "name": "WhisperLM in 49 seconds",
+        "description": "Hold Ctrl + Win and talk: WhisperLM types what you said, records your meetings and writes the notes. Now built in Rust. Free for Windows.",
+        "thumbnailUrl": "https://sharif-git-dev.github.io/whisper-lm/video/poster.jpg",
+        "contentUrl": "https://sharif-git-dev.github.io/whisper-lm/video/whisperlm-film.mp4",
+        "uploadDate": "2026-12-20",
+        "duration": "PT49S"
       }
     </script>
     <link rel="stylesheet" href="styles.css" />
@@ -71,10 +84,11 @@
 
         <nav class="nav-links" aria-label="Main navigation">
           <a href="#features">Features</a>
-          <a href="#smarter">What's New</a>
+          <a href="#rust">New in Rust</a>
           <a href="#pipeline">How It Works</a>
           <a href="#faq">FAQ</a>
           <a href="#download">Download</a>
+          <a href="#about">About</a>
         </nav>
 
         <div class="nav-actions">
@@ -94,27 +108,31 @@
     <main class="container">
       <!-- HERO -->
       <section class="hero">
-        <div class="hero-badge reveal visible">
+        <a href="#rust" class="hero-badge reveal visible">
           <span class="pulse-dot"></span>
-          <span>WhisperLM · 100% Local on Windows · Vulkan GPU</span>
-        </div>
+          <span>New: WhisperLM, rebuilt in Rust. Try the preview</span>
+        </a>
 
         <h1 class="hero-title text-gradient reveal visible">
           Speak naturally.<br />Think &amp; type effortlessly.
         </h1>
 
         <p class="hero-sub reveal visible">
-          Private push-to-talk dictation, automatic call recording, speaker attribution, and local AI
-          meeting summaries — zero cloud uploads, zero subscriptions.
+          Push-to-talk dictation, automatic call recording, speaker labels and AI meeting summaries.
+          Your voice is processed on your own PC, with no account and no subscription.
         </p>
 
         <div class="hero-cta-row reveal visible">
           <a
-            href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.2.5/WhisperLM-Setup.exe"
+            href="https://github.com/sharif-git-dev/whisper-lm/releases/latest/download/WhisperLM-Setup.exe"
             data-download-cta
             class="btn-pill btn-primary btn-lg"
           >
             Download WhisperLM (.exe)
+          </a>
+          <a href="#film" class="btn-pill btn-ghost btn-lg" id="heroFilmLink">
+            <svg class="play-mark" viewBox="0 0 12 14" aria-hidden="true"><path d="M1.5 1.2 11 7l-9.5 5.8z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /></svg>
+            Watch the video
           </a>
           <a
             href="https://github.com/sharif-git-dev/whisper-lm"
@@ -131,7 +149,7 @@
           <span>·</span>
           <span>Double-tap for hands-free</span>
           <span>·</span>
-          <span id="releaseLiveMeta">v0.2.5 · Windows x64 Installer (.exe)</span>
+          <span id="releaseLiveMeta">Windows x64 Installer (.exe)</span>
         </div>
 
         <!-- INTERACTIVE STAGE -->
@@ -141,10 +159,6 @@
               <span></span><span></span><span></span>
             </div>
             <div class="stage-app-title">Active App — Notes &amp; Messages</div>
-            <div class="stage-controls">
-              <button type="button" id="stageModeEn" class="demo-chip active">English Only</button>
-              <button type="button" id="stageModeBi" class="demo-chip">Arabic + English</button>
-            </div>
           </div>
 
           <div class="stage-body">
@@ -194,6 +208,106 @@
         </div>
       </section>
 
+      <!-- FILM -->
+      <section class="section film-section" id="film">
+        <div class="section-header reveal">
+          <h2 class="section-title">See it in 49 seconds.</h2>
+          <p class="section-desc">A late colleague, two keys, and a meeting that writes its own notes.</p>
+        </div>
+        <figure class="reveal">
+          <div class="film-frame">
+            <video
+              id="filmVideo"
+              src="video/whisperlm-film.mp4?v=3"
+              poster="video/poster.jpg"
+              width="1920"
+              height="1080"
+              preload="none"
+              playsinline
+              controls
+              aria-label="WhisperLM in 49 seconds"
+            >
+              <track kind="captions" src="video/whisperlm-film.en.vtt?v=3" srclang="en" label="English" />
+            </video>
+            <button type="button" class="film-play" id="filmPlay" hidden>
+              <svg class="play-mark" viewBox="0 0 12 14" aria-hidden="true"><path d="M1.5 1.2 11 7l-9.5 5.8z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /></svg>
+              Play with sound
+            </button>
+          </div>
+          <figcaption class="film-credit">
+            Music: “Your Call” by Kevin MacLeod (<a href="https://incompetech.com/" target="_blank" rel="noopener">incompetech.com</a>),
+            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. The people are invented and the voices are synthetic.
+          </figcaption>
+        </figure>
+      </section>
+
+      <!-- RUST PREVIEW -->
+      <section class="section" id="rust">
+        <div class="section-header reveal">
+          <h2 class="section-title">Now built in Rust.</h2>
+          <p class="section-desc">
+            The new WhisperLM is a small Rust app with four designs to choose from. It's a preview: it installs next to
+            the version you have and doesn't change its data.
+          </p>
+          <div class="rust-cta">
+            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.4/WhisperLM-Preview-Setup.exe" class="btn-pill btn-primary btn-lg">Download the Rust preview</a>
+            <a href="https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.4" target="_blank" rel="noopener" class="btn-pill btn-ghost btn-lg">Release notes</a>
+          </div>
+        </div>
+
+        <div class="rust-looks reveal">
+          <div class="coin-tabs rust-tabs" id="lookTabs" role="group" aria-label="Choose a design" hidden>
+            <button type="button" class="coin-tab" data-look="midnight" aria-pressed="true">Midnight</button>
+            <button type="button" class="coin-tab" data-look="glass" aria-pressed="false">Glass</button>
+            <button type="button" class="coin-tab" data-look="comic" aria-pressed="false">Comic</button>
+            <button type="button" class="coin-tab" data-look="paper" aria-pressed="false">Paper</button>
+          </div>
+          <img id="lookShot" class="rust-shot" src="rust/midnight.webp" width="1770" height="1140" loading="lazy" decoding="async" alt="The WhisperLM Rust preview in its Midnight design: word count, a 30-day chart and today's dictations" />
+        </div>
+
+        <div class="bento-grid">
+          <article class="bento-card span-7 reveal">
+            <div>
+              <h3 class="card-title">Record a screen, or just one app</h3>
+              <p class="card-desc">
+                Every screen and every open window shows up with a live picture, so you can see what you're about to record
+                before you start. Screen video needs FFmpeg on your PC. Sound only works without it.
+              </p>
+            </div>
+            <img class="rust-shot" src="rust/picker.webp" width="1035" height="765" loading="lazy" decoding="async" alt="Choosing what to record: all screens, one screen, or an open app, each with a preview" />
+          </article>
+
+          <div class="rust-side">
+            <article class="bento-card reveal">
+              <h3 class="card-title">Watch meetings in the app</h3>
+              <p class="card-desc">
+                The video, its sound wave, the transcript and the summary are on one page. Skip ten seconds, click anywhere
+                in the sound wave, or play it at up to double speed.
+              </p>
+            </article>
+            <article class="bento-card reveal">
+              <h3 class="card-title">A dictionary you answer with yes or no</h3>
+              <p class="card-desc">
+                Names and terms you keep saying appear at the top as suggestions. Say yes and WhisperLM spells them your way
+                from then on.
+              </p>
+            </article>
+            <article class="bento-card reveal">
+              <h3 class="card-title">Works without a graphics card</h3>
+              <p class="card-desc">
+                The app is a 4.6 MB download. You then pick a speech model that suits your PC, from 78 MB to 1.6 GB. If you
+                already have WhisperLM, it uses that one's graphics card engine.
+              </p>
+            </article>
+          </div>
+        </div>
+
+        <p class="rust-note reveal">
+          Not in the preview yet: noticing calls by itself, telling speakers apart, and transcribing while you're still
+          talking. Keep the <a href="#download">current version</a> for those.
+        </p>
+      </section>
+
       <!-- PIPELINE ARCHITECTURE -->
       <section class="pipeline-section" id="pipeline">
         <div class="pipeline-track reveal">
@@ -220,7 +334,7 @@
           <div class="pipeline-node">
             <div class="pipeline-step">05 · Deliver</div>
             <div class="pipeline-name">Paste &amp; Archive</div>
-            <div class="pipeline-sub">Zero cloud · Saved locally</div>
+            <div class="pipeline-sub">Pasted, then saved on your PC</div>
           </div>
         </div>
       </section>
@@ -313,27 +427,15 @@
             </div>
           </article>
 
-          <!-- Card 4: Arabic On/Off Toggle -->
+          <!-- Card 4: Dictation cleanup -->
           <article class="bento-card span-4 reveal">
             <div>
-              <h3 class="card-title">Instant English / Arabic Switch</h3>
-              <p class="card-desc">
-                Keep Arabic off for locked-in English accuracy with beam-5 decoding, or flip Arabic + English on whenever you mix languages.
-              </p>
+              <h3 class="card-title">From Speech to Clean Text</h3>
+              <p class="card-desc">WhisperLM removes filler words and adds punctuation. Arabic dictation is also supported.</p>
             </div>
-            <div class="card-visual">
-              <button type="button" class="lang-toggle-demo" id="cardArabicToggle" style="width: 100%; text-align: left">
-                <div>
-                  <div style="font-size: 13px; font-weight: 600">Arabic + English</div>
-                  <div style="font-size: 11.5px; color: var(--text-secondary)">Tap to switch live preview</div>
-                </div>
-                <div class="switch-track" id="cardArabicTrack">
-                  <div class="switch-knob"></div>
-                </div>
-              </button>
-              <div class="lang-sample-out" id="cardArabicSample">
-                <strong>English Only:</strong> Hey team, let's ship the update this afternoon.
-              </div>
+            <div class="lang-sample-out">
+              <del>Um, can we, uh, meet at two</del><br />
+              <strong>Can we meet at two?</strong>
             </div>
           </article>
 
@@ -363,10 +465,10 @@
         </div>
       </section>
 
-      <!-- SMARTER SECTION (v0.2.4–0.2.5) -->
+      <!-- SMARTER SECTION -->
       <section class="section" id="smarter">
         <div class="section-header reveal">
-          <div class="section-eyebrow">New in v0.2.5</div>
+          <div class="section-eyebrow">Learns as you talk</div>
           <h2 class="section-title">Gets faster and smarter every time you talk.</h2>
           <p class="section-desc">
             WhisperLM learns your words, finishes while you're still speaking, and never drops what you said.
@@ -461,8 +563,10 @@
             <summary>Does my voice ever leave my computer?</summary>
             <p>
               No. Speech recognition (Whisper large-v3-turbo) and the AI clean-up (Qwen3-4B) both run on your own
-              machine. History is stored in <code>%APPDATA%\WhisperLM</code>. Cloud backup is optional and goes only to
-              your own Google Drive, OneDrive, Dropbox, Firebase or GitHub Gist.
+              machine, and recordings stay in <code>%APPDATA%\WhisperLM</code>. One thing to know: if Google Drive,
+              OneDrive or Dropbox is set up on the PC, WhisperLM keeps a backup of your text (dictations, transcripts
+              and dictionary) in your own folder there. To keep the text on this PC only, set
+              <strong>Settings → Cloud Backup</strong> to <strong>Off</strong>.
             </p>
           </details>
           <details class="faq-item">
@@ -470,6 +574,23 @@
             <p>
               Windows 10 or 11 (64-bit). A graphics card with Vulkan support (most NVIDIA, AMD and Intel GPUs from the
               last several years) makes it fast. On first launch it downloads about 4 GB of speech and language models.
+            </p>
+          </details>
+          <details class="faq-item">
+            <summary>Windows warns me about the installer. Is that normal?</summary>
+            <p>
+              For now, yes. The installer isn't code-signed yet, so Windows doesn't know who made it and shows a blue
+              warning. Choose <strong>More info</strong>, then <strong>Run anyway</strong>. If you'd rather not, you can
+              read the code on GitHub and build it yourself.
+            </p>
+          </details>
+          <details class="faq-item">
+            <summary>Which version should I download?</summary>
+            <p>
+              For everyday use, take the <a href="#download">current version</a>. It does everything on this page except what
+              is listed under <a href="#rust">Now built in Rust</a>. The Rust preview is newer and still missing a few
+              things. You can have both, and the preview can copy over your dictionary and history without changing them. If
+              you run both at once, give them different shortcuts.
             </p>
           </details>
           <details class="faq-item">
@@ -507,7 +628,7 @@
           <div class="section-eyebrow">Get Started</div>
           <h2 class="section-title">Download WhisperLM for Windows.</h2>
           <p class="section-desc">
-            Ready-to-run desktop bundle or full reproducible open-source repository — everything runs on your hardware.
+            Get the ready-to-run installer, or build it yourself from the open-source code.
           </p>
         </div>
 
@@ -529,14 +650,14 @@
             <div>
               <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px">
                 <a
-                  href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.2.5/WhisperLM-Setup.exe"
+                  href="https://github.com/sharif-git-dev/whisper-lm/releases/latest/download/WhisperLM-Setup.exe"
                   data-download-cta
                   class="btn-pill btn-primary btn-lg"
                 >
                   Download WhisperLM-Setup.exe
                 </a>
                 <a
-                  href="https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.2.5/WhisperLM-Windows-x64.zip"
+                  href="https://github.com/sharif-git-dev/whisper-lm/releases/latest/download/WhisperLM-Windows-x64.zip"
                   data-portable-cta
                   class="btn-pill btn-ghost"
                 >
@@ -580,16 +701,122 @@ wscript start_silent.vbs</pre>
           </div>
         </div>
       </section>
+      <!-- ABOUT & SUPPORT -->
+      <section class="section" id="about">
+        <div class="section-header reveal">
+          <div class="section-eyebrow">About</div>
+          <h2 class="section-title">Free, with nothing locked.</h2>
+          <p class="section-desc">
+            WhisperLM has no paid version and you never need an account.
+          </p>
+        </div>
+
+        <div class="about-grid">
+          <div class="download-card about-card reveal">
+            <div>
+              <h3 class="card-title">How you can help</h3>
+              <p class="card-desc">
+                Tell someone who types all day. Star the project on GitHub so others can find it. If something breaks,
+                <a class="text-link" href="https://github.com/sharif-git-dev/whisper-lm/issues/new" target="_blank" rel="noopener">report it</a>
+                and say what you were doing when it happened.
+              </p>
+            </div>
+            <div class="about-links">
+              <a href="https://github.com/sharif-git-dev/whisper-lm" target="_blank" rel="noopener" class="btn-pill btn-ghost">Star it on GitHub</a>
+            </div>
+          </div>
+
+          <details class="download-card about-card reveal" id="support">
+            <summary class="card-title">Buy me a coffee</summary>
+            <p class="card-desc">If WhisperLM saves you time, you can leave an optional tip. Choose a currency to see its address.</p>
+            <!-- support:start (generated by scripts/build_support_page.py) -->
+            <div class="coin-tabs" role="group" aria-label="Choose a coin" hidden>
+              <button type="button" class="coin-tab" data-coin="btc" aria-controls="coin-btc" aria-pressed="false">Bitcoin</button>
+              <button type="button" class="coin-tab" data-coin="eth" aria-controls="coin-eth" aria-pressed="false">Ethereum</button>
+              <button type="button" class="coin-tab" data-coin="sol" aria-controls="coin-sol" aria-pressed="false">Solana</button>
+              <button type="button" class="coin-tab" data-coin="trx" aria-controls="coin-trx" aria-pressed="false">Tron</button>
+              <button type="button" class="coin-tab" data-coin="ltc" aria-controls="coin-ltc" aria-pressed="false">Litecoin</button>
+              <button type="button" class="coin-tab" data-coin="doge" aria-controls="coin-doge" aria-pressed="false">Dogecoin</button>
+              <button type="button" class="coin-tab" data-coin="xrp" aria-controls="coin-xrp" aria-pressed="false">XRP</button>
+            </div>
+            <div class="coin-panel" id="coin-btc" data-address="bc1qq0lvs3ex4zzg8tyenzejee6navz4datcd59xpg">
+              <img src="qr/btc.svg" width="168" height="168" alt="QR code for the Bitcoin address" loading="lazy" />
+              <div class="coin-detail">
+                <h4>Bitcoin (BTC)</h4>
+                <code class="coin-address">bc1qq0lvs3ex4zzg8tyenzejee6navz4datcd59xpg</code>
+                <p>BTC on the Bitcoin network. After you paste, check that it ends in d59xpg.</p>
+                <button type="button" class="btn-pill btn-primary coin-copy" hidden>Copy address</button>
+              </div>
+            </div>
+            <div class="coin-panel" id="coin-eth" data-address="0x17480285997904970F1E9a041DEDd0176E56587C">
+              <img src="qr/eth.svg" width="168" height="168" alt="QR code for the Ethereum address" loading="lazy" />
+              <div class="coin-detail">
+                <h4>Ethereum (ETH)</h4>
+                <code class="coin-address">0x17480285997904970F1E9a041DEDd0176E56587C</code>
+                <p>ETH on Ethereum, Base or Optimism. USDT or USDC on Ethereum, BNB Chain or Polygon. After you paste, check that it ends in 56587C.</p>
+                <button type="button" class="btn-pill btn-primary coin-copy" hidden>Copy address</button>
+              </div>
+            </div>
+            <div class="coin-panel" id="coin-sol" data-address="67q1myucwysH8We3BJMdXTZVoaxef8CNf5xe4q5RVuuQ">
+              <img src="qr/sol.svg" width="168" height="168" alt="QR code for the Solana address" loading="lazy" />
+              <div class="coin-detail">
+                <h4>Solana (SOL)</h4>
+                <code class="coin-address">67q1myucwysH8We3BJMdXTZVoaxef8CNf5xe4q5RVuuQ</code>
+                <p>SOL, USDC or USDT on the Solana network. After you paste, check that it ends in 5RVuuQ.</p>
+                <button type="button" class="btn-pill btn-primary coin-copy" hidden>Copy address</button>
+              </div>
+            </div>
+            <div class="coin-panel" id="coin-trx" data-address="TLJyEdtM6L5PPm6kupNrk7h2LzHugZbWAA">
+              <img src="qr/trx.svg" width="168" height="168" alt="QR code for the Tron address" loading="lazy" />
+              <div class="coin-detail">
+                <h4>Tron (TRX)</h4>
+                <code class="coin-address">TLJyEdtM6L5PPm6kupNrk7h2LzHugZbWAA</code>
+                <p>USDT (TRC-20) or TRX on the Tron network. After you paste, check that it ends in gZbWAA.</p>
+                <button type="button" class="btn-pill btn-primary coin-copy" hidden>Copy address</button>
+              </div>
+            </div>
+            <div class="coin-panel" id="coin-ltc" data-address="LW1qKQCfDUrWmZfW2qjVpd6xCNLC9toe7u">
+              <img src="qr/ltc.svg" width="168" height="168" alt="QR code for the Litecoin address" loading="lazy" />
+              <div class="coin-detail">
+                <h4>Litecoin (LTC)</h4>
+                <code class="coin-address">LW1qKQCfDUrWmZfW2qjVpd6xCNLC9toe7u</code>
+                <p>LTC on the Litecoin network. After you paste, check that it ends in 9toe7u.</p>
+                <button type="button" class="btn-pill btn-primary coin-copy" hidden>Copy address</button>
+              </div>
+            </div>
+            <div class="coin-panel" id="coin-doge" data-address="DHysenCoZiSMwUtuFsGQULxJ9VLjxf6G2k">
+              <img src="qr/doge.svg" width="168" height="168" alt="QR code for the Dogecoin address" loading="lazy" />
+              <div class="coin-detail">
+                <h4>Dogecoin (DOGE)</h4>
+                <code class="coin-address">DHysenCoZiSMwUtuFsGQULxJ9VLjxf6G2k</code>
+                <p>DOGE on the Dogecoin network. After you paste, check that it ends in xf6G2k.</p>
+                <button type="button" class="btn-pill btn-primary coin-copy" hidden>Copy address</button>
+              </div>
+            </div>
+            <div class="coin-panel" id="coin-xrp" data-address="rqqxvvYKpdCAXyoU2GeMcpDXwhZxAyWhN">
+              <img src="qr/xrp.svg" width="168" height="168" alt="QR code for the XRP address" loading="lazy" />
+              <div class="coin-detail">
+                <h4>XRP</h4>
+                <code class="coin-address">rqqxvvYKpdCAXyoU2GeMcpDXwhZxAyWhN</code>
+                <p>XRP Ledger, no destination tag needed. The first payment has to be at least 1 XRP. After you paste, check that it ends in xAyWhN.</p>
+                <button type="button" class="btn-pill btn-primary coin-copy" hidden>Copy address</button>
+              </div>
+            </div>
+            <!-- support:end -->
+          </details>
+        </div>
+      </section>
     </main>
 
     <footer class="footer">
       <div class="container footer-inner">
         <div>
-          <strong>WhisperLM</strong> · Built by Sharif Jamo · Runs locally on your hardware
+          <strong>WhisperLM</strong> · Runs locally on your hardware
         </div>
         <div class="footer-links">
           <a href="https://github.com/sharif-git-dev/whisper-lm" target="_blank" rel="noopener">GitHub Repo</a>
           <a href="https://github.com/sharif-git-dev/whisper-lm/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="#support">Buy me a coffee</a>
           <a href="#">Back to top ↑</a>
         </div>
       </div>

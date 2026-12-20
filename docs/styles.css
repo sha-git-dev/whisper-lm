@@ -216,6 +216,7 @@ button {
 }
 
 .nav-links a {
+  white-space: nowrap;
   transition: color 0.18s ease;
 }
 
@@ -828,6 +829,83 @@ button {
   font-size: 15.5px;
 }
 
+/* --- Film --- */
+.film-section {
+  padding-top: 24px;
+}
+
+.film-section .section-header {
+  margin-bottom: 26px;
+}
+
+.film-frame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 22px;
+  border: 1px solid #262630;
+  background: #7b8bff;
+  overflow: hidden;
+}
+
+.film-frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.play-mark {
+  width: 11px;
+  height: 13px;
+  flex: none;
+}
+
+/* Same black pill, same place as the one in the film */
+.film-play {
+  position: absolute;
+  left: 50%;
+  bottom: 5%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 24px 13px 21px;
+  border-radius: 999px;
+  background: #0b0b0f;
+  color: #f5f5f7;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: transform 0.18s var(--ease-spring);
+}
+
+.film-play[hidden] {
+  display: none;
+}
+
+.film-play:hover {
+  transform: translateX(-50%) scale(1.05);
+}
+
+.film-play:active {
+  transform: translateX(-50%) scale(0.97);
+}
+
+.film-play:focus-visible {
+  outline: 3px solid #ffffff;
+  outline-offset: 3px;
+}
+
+.film-credit {
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.film-credit a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* --- Bento Grid & Cursor Spotlight Cards --- */
 .bento-grid {
   display: grid;
@@ -1202,6 +1280,117 @@ button {
   color: var(--text-secondary);
 }
 
+/* --- About & Support --- */
+.about-grid {
+  display: grid;
+  grid-template-columns: 0.8fr 1.2fr;
+  gap: 18px;
+  align-items: start;
+}
+
+.about-card {
+  justify-content: flex-start;
+}
+
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.text-link {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: rgba(123, 139, 255, 0.6);
+  text-underline-offset: 3px;
+}
+
+.coin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.coin-tabs[hidden],
+.coin-panel[hidden],
+.coin-copy[hidden] {
+  display: none;
+}
+
+.coin-tab {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 7px 13px;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.coin-tab:hover {
+  color: var(--text-primary);
+}
+
+.coin-tab[aria-pressed="true"] {
+  color: var(--text-primary);
+  background: #1b1b26;
+  border-color: rgba(123, 139, 255, 0.4);
+}
+
+.coin-tab:focus-visible {
+  outline: 2px solid var(--accent-indigo);
+  outline-offset: 2px;
+}
+
+.coin-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.coin-panel img {
+  flex: none;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.coin-detail {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.coin-detail h4 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.coin-detail p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.coin-address {
+  align-self: stretch;
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  background: #0a0a0d;
+  border: 1px solid #22222b;
+  border-radius: 10px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 /* --- Footer --- */
 .footer {
   border-top: 1px solid var(--border-subtle);
@@ -1525,6 +1714,12 @@ section[id] {
 }
 
 /* --- Responsive --- */
+@media (max-width: 1020px) {
+  .nav-links {
+    gap: 15px;
+  }
+}
+
 @media (max-width: 920px) {
   .pipeline-track {
     grid-template-columns: 1fr;
@@ -1536,7 +1731,8 @@ section[id] {
   .bento-card {
     grid-column: span 12;
   }
-  .download-grid {
+  .download-grid,
+  .about-grid {
     grid-template-columns: 1fr;
   }
   .nav-links {
@@ -1572,6 +1768,19 @@ section[id] {
   .monitors-visual {
     padding: 16px 10px;
   }
+  .film-frame {
+    border-radius: 14px;
+  }
+  .film-play {
+    padding: 10px 18px 10px 16px;
+    font-size: 14px;
+  }
+  .coin-panel {
+    flex-direction: column;
+  }
+  .coin-detail {
+    align-self: stretch;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1595,3 +1804,22 @@ section[id] {
     animation: none;
   }
 }
+
+#support { display: block; }
+#support summary { cursor: pointer; user-select: none; }
+#support[open] > * + * { margin-top: 18px; }
+
+/* --- Rust preview --- */
+a.hero-badge { text-decoration: none; transition: border-color 0.18s ease; }
+a.hero-badge:hover { border-color: rgba(123, 139, 255, 0.55); }
+a.hero-badge:focus-visible { outline: 2px solid var(--accent-indigo); outline-offset: 3px; }
+.rust-cta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.rust-looks { margin-bottom: 18px; }
+.rust-tabs { margin-bottom: 16px; }
+.rust-shot { display: block; width: 100%; height: auto; border-radius: 16px; border: 1px solid var(--border-subtle); }
+.bento-card .rust-shot { margin-top: 20px; }
+.rust-side { grid-column: span 5; display: grid; gap: 18px; }
+.rust-side .bento-card { justify-content: flex-start; gap: 0; min-height: 0; }
+.rust-note { margin: 24px 0 0; max-width: 680px; font-size: 14.5px; line-height: 1.6; color: var(--text-secondary); }
+.rust-note a, .faq-item p a { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 920px) { .rust-side { grid-column: span 12; } }

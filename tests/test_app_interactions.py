@@ -120,3 +120,18 @@ def test_meeting_start_plays_activation_chime(monkeypatch) -> None:
     started = app_ctrl._start_meeting_capture(title="Sync", app_name="Google Meet", auto_detected=True)
     assert started is True
     assert chimes == ["chime"]
+
+
+def test_record_button_opens_menu_and_saves_quality(tmp_path, monkeypatch) -> None:
+    from whisper_lm import app as app_module
+
+    qt_app = QApplication.instance() or QApplication([])
+    ctrl = app_module.WhisperLMApp(AppConfig(), qt_app, data_root=tmp_path)
+    monkeypatch.setattr(app_module, "list_screens", lambda: [])
+    monkeypatch.setattr(app_module, "list_windows", lambda: [])
+    ctrl._on_record_button()
+    assert ctrl._record_menu.actions()[0].text() == "Audio only"
+    ctrl._record_menu.close()
+    ctrl._set_video_quality("sharp")
+    assert ctrl.config.screen_video_quality == "sharp"
+    ctrl.hud.hide()

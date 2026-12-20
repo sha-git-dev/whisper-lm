@@ -127,10 +127,15 @@ class AppConfig:
     history_limit: int = 100
     history_dir: str = "history"
 
+    # Look of the app (see whisper_lm.themes)
+    ui_theme: str = "midnight"  # "midnight" | "glass" | "comic" | "paper"
+    ui_motion: str = "on"  # "on" | "system" (follow Windows' animation setting) | "off"
+
     # Meetings (Auto-detect & full recording + transcription)
     meeting_auto_detect: bool = True
     meeting_capture_system_audio: bool = True
     meeting_save_audio: bool = True
+    screen_video_quality: str = "balanced"  # "small" | "balanced" | "sharp"
     meeting_cleanup_enabled: bool = True
     meeting_summary_enabled: bool = True
     meeting_chunk_seconds: int = 20
@@ -197,9 +202,12 @@ class AppConfig:
             base = "Accurate English dictation with proper capitalization and punctuation."
             limit = 30
         elif self.arabic_output_mode == "arabic_script":
+            # The prompt shows both languages, because with an English-only one Whisper translates Arabic
+            # speech into English. English has to come last: the model leans towards whatever it ends in.
             base = (
                 "This is mainly English dictation with occasional formal Modern Standard Arabic "
-                "words written in Arabic script."
+                "words written in Arabic script. مرحبا، كيف حالك اليوم؟ شكرا جزيلا. "
+                "Hello, how are you today? Thank you."
             )
             limit = 24
         else:

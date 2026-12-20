@@ -74,7 +74,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from whisper_lm import __version__
+from whisper_lm import __version__, about
 from whisper_lm.audio import AudioRecorder, list_input_devices
 from whisper_lm.config import AppConfig
 from whisper_lm.history import (
@@ -84,6 +84,7 @@ from whisper_lm.history import (
     matches_time_filter,
 )
 from whisper_lm.hotkeys import HOLD_HOTKEY_PRESETS, TOGGLE_HOTKEY_PRESETS
+from whisper_lm.screen_recorder import VIDEO_QUALITIES
 from whisper_lm.meetings import MeetingRecord, format_duration
 from whisper_lm.sync import describe_cloud_target, detect_cloud_drives, resolve_auto_backup_drive
 from whisper_lm.updater import UpdateInfo
@@ -895,7 +896,7 @@ class FlowPillWidget(QWidget):
 
     def _tooltip_text(self) -> tuple[str, str]:
         if self._hover_part == "rec":
-            return ("Stop recording" if self._session_recording else "Record meeting", "")
+            return ("Stop recording" if self._session_recording else "Record", "")
         return ("Dictate", self._hotkey_label)
 
     def _tooltip_rect(self) -> QRectF:
@@ -1066,6 +1067,41 @@ class FlowPillWidget(QWidget):
 
 
 FloatingHudWidget = FlowPillWidget
+
+
+def build_record_menu(
+    screens: list,
+    windows: list,
+    quality: str,
+    on_audio: Callable[[], None],
+    on_target: Callable[[object], None],
+    on_quality: Callable[[str], None],
+) -> QMenu:
+    """What to record: audio only (first and default), a monitor, or a single app window."""
+    menu = QMenu()
+    menu.setStyleSheet(_DARK_MENU_QSS)
+    audio = menu.addAction("Audio only")
+    audio.triggered.connect(lambda: on_audio())
+    menu.setDefaultAction(audio)
+    menu.addSeparator()
+    for target in screens:
+        menu.addAction(target.label).triggered.connect(lambda _=False, t=target: on_target(t))
+    window_menu = menu.addMenu("App window")
+    window_menu.setStyleSheet(_DARK_MENU_QSS)
+    window_menu.setEnabled(bool(windows))
+    for target in windows:
+        label = target.label if len(target.label) <= 60 else f"{target.label[:57]}..."
+        action = window_menu.addAction(label.replace("&", "&&"))
+        action.triggered.connect(lambda _=False, t=target: on_target(t))
+    menu.addSeparator()
+    quality_menu = menu.addMenu("Video quality")
+    quality_menu.setStyleSheet(_DARK_MENU_QSS)
+    for key, label in VIDEO_QUALITIES.items():
+        action = quality_menu.addAction(label)
+        action.setCheckable(True)
+        action.setChecked(key == quality)
+        action.triggered.connect(lambda _=False, k=key: on_quality(k))
+    return menu
 
 
 class MeetingPillWidget(QWidget):
@@ -1412,6 +1448,44 @@ class _DictationDayGroup(QFrame):
             layout.addWidget(_DictationRow(entry, on_copy=on_copy))
 
 
+class _QrCode(QWidget):
+    """A QR code on a white tile, drawn on whole device pixels so phone cameras read it easily."""
+
+    _QUIET = 3
+
+    def __init__(self, size: int = 156, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.payload = ""
+        self._modules: list[list[bool]] = []
+
+    def set_payload(self, payload: str, description: str) -> None:
+        self.payload = payload
+        self._modules = about.qr_matrix(payload)
+        self.setAccessibleName(description)
+        self.setToolTip(description)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(QRectF(self.rect()), 10, 10)
+        count = len(self._modules)
+        if not count:
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        p.setBrush(QColor(_BG_CARD))
+        dpr = self.devicePixelRatioF()
+        cell = math.floor(self.width() * dpr / (count + self._QUIET * 2)) / dpr
+        origin = round((self.width() - cell * count) / 2 * dpr) / dpr
+        for row, cells in enumerate(self._modules):
+            for col, dark in enumerate(cells):
+                if dark:
+                    p.drawRect(QRectF(origin + col * cell, origin + row * cell, cell, cell))
+
+
 class _MeetingAudioBar(QFrame):
     """Compact obsidian audio playback bar for saved meeting reference WAV files."""
 
@@ -1677,7 +1751,7 @@ class _MeetingAudioBar(QFrame):
 
 
 class FlowHubWindow(QMainWindow):
-    """WhisperLM desktop Hub window: Home, Meetings, Dictionary, Settings."""
+    """WhisperLM desktop Hub window: Home, Meetings, Dictionary, Settings, About."""
 
     history_added = Signal(object)
     history_loaded = Signal(list)
@@ -1853,6 +1927,19 @@ class FlowHubWindow(QMainWindow):
                 font-size: 12px;
                 color: {_TEXT_SECONDARY};
             }}
+            QLabel#AboutText {{
+                font-size: 13px;
+                color: {_TEXT_PRIMARY};
+            }}
+            QLabel#AddressText {{
+                font-family: "Cascadia Mono", "Consolas", monospace;
+                font-size: 12.5px;
+                color: {_TEXT_PRIMARY};
+                background-color: {_BG_INPUT};
+                border: 1px solid #1B1B25;
+                border-radius: 8px;
+                padding: 8px 10px;
+            }}
             QPushButton {{
                 outline: none;
             }}
@@ -1931,6 +2018,10 @@ class FlowHubWindow(QMainWindow):
             }}
             QLineEdit:focus, QPlainTextEdit:focus {{
                 border-color: {_ACCENT_INDIGO};
+            }}
+            /* With a fill, Windows paints the arrow's square over the right border. */
+            QComboBox {{
+                background: transparent;
             }}
             QComboBox:hover {{
                 border-color: rgba(123, 139, 255, 0.55);
@@ -2067,6 +2158,7 @@ class FlowHubWindow(QMainWindow):
         self._stack.addWidget(self._build_meetings_page())
         self._stack.addWidget(self._build_dictionary_page())
         self._stack.addWidget(self._build_settings_page())
+        self._stack.addWidget(self._build_about_page())
         shell.addWidget(self._stack, 1)
 
         self._switch_page(0)
@@ -2096,7 +2188,7 @@ class FlowHubWindow(QMainWindow):
         layout.addLayout(brand_row)
 
         self._nav_buttons: list[QPushButton] = []
-        for idx, label in enumerate(("Home", "Meetings", "Dictionary", "Settings")):
+        for idx, label in enumerate(("Home", "Meetings", "Dictionary", "Settings", "About")):
             btn = QPushButton(f"  {label}")
             btn.setObjectName("NavBtn")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2135,7 +2227,7 @@ class FlowHubWindow(QMainWindow):
                 _fade_in_widget(target, duration=155)
 
     def open_page(self, page: str) -> None:
-        mapping = {"home": 0, "meetings": 1, "dictionary": 2, "settings": 3}
+        mapping = {"home": 0, "meetings": 1, "dictionary": 2, "settings": 3, "about": 4}
         self._switch_page(mapping.get(page, 0))
         self.showNormal()
         self.raise_()
@@ -2257,7 +2349,8 @@ class FlowHubWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll_inner = QWidget()
-        scroll_inner.setStyleSheet("background: transparent;")
+        scroll_inner.setObjectName("HomeInner")
+        scroll_inner.setStyleSheet("QWidget#HomeInner { background: transparent; }")
         self._history_layout = QVBoxLayout(scroll_inner)
         self._history_layout.setContentsMargins(0, 0, 6, 0)
         self._history_layout.setSpacing(10)
@@ -2406,9 +2499,20 @@ class FlowHubWindow(QMainWindow):
         detail_bar.addWidget(self._btn_view_cleaned)
         detail_bar.addWidget(self._btn_view_raw)
         detail_bar.addStretch(1)
-        detail_bar.addWidget(self._btn_summarize_meeting)
-        detail_bar.addWidget(self._btn_copy_meeting)
-        detail_bar.addWidget(self._btn_delete_meeting)
+        self._btn_play_video = QPushButton("Watch")
+        self._btn_play_video.setObjectName("GhostPillBtn")
+        self._btn_play_video.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_play_video.clicked.connect(self._play_selected_video)
+        self._btn_play_video.hide()
+
+        # The actions get their own row under the text: next to the tabs, both were cut off.
+        action_bar = QHBoxLayout()
+        action_bar.setSpacing(6)
+        action_bar.addWidget(self._btn_play_video)
+        action_bar.addWidget(self._btn_summarize_meeting)
+        action_bar.addStretch(1)
+        action_bar.addWidget(self._btn_copy_meeting)
+        action_bar.addWidget(self._btn_delete_meeting)
         dl.addLayout(detail_bar)
         dl.addWidget(self._divider())
 
@@ -2423,6 +2527,8 @@ class FlowHubWindow(QMainWindow):
         )
         self._detail_body.setPlaceholderText("Meeting transcript will appear here as you talk...")
         dl.addWidget(self._detail_body, 1)
+        dl.addWidget(self._divider())
+        dl.addLayout(action_bar)
 
         split.addWidget(detail_card, 1)
         outer.addLayout(split, 1)
@@ -2483,7 +2589,8 @@ class FlowHubWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
+        inner.setObjectName("DictionaryInner")
+        inner.setStyleSheet("QWidget#DictionaryInner { background: transparent; }")
         wrap = QVBoxLayout(inner)
         wrap.setContentsMargins(0, 0, 6, 8)
         wrap.setSpacing(10)
@@ -2559,7 +2666,8 @@ class FlowHubWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
+        inner.setObjectName("SettingsInner")
+        inner.setStyleSheet("QWidget#SettingsInner { background: transparent; }")
         cl = QVBoxLayout(inner)
         cl.setContentsMargins(0, 0, 8, 8)
         cl.setSpacing(14)
@@ -2807,6 +2915,185 @@ class FlowHubWindow(QMainWindow):
         scroll.setWidget(inner)
         outer.addWidget(scroll, 1)
         return page
+
+    def _link_button(self, label: str, url: str) -> QPushButton:
+        btn = QPushButton(label)
+        btn.setObjectName("GhostPillBtn")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip(url)
+        btn.clicked.connect(lambda _c=False, u=url: QDesktopServices.openUrl(QUrl(u)))
+        return btn
+
+    def _about_card(self, *, spacing: int = 12) -> tuple[QFrame, QVBoxLayout]:
+        card = QFrame()
+        card.setObjectName("Card")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(18, 16, 18, 16)
+        box.setSpacing(spacing)
+        return card, box
+
+    @staticmethod
+    def _about_text(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setObjectName("AboutText")
+        lbl.setWordWrap(True)
+        return lbl
+
+    def _about_section(self, layout: QVBoxLayout, title: str) -> None:
+        lbl = QLabel(title)
+        lbl.setObjectName("SectionTitle")
+        layout.addWidget(lbl)
+
+    def _build_about_page(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(28, 24, 28, 22)
+        outer.setSpacing(14)
+
+        title_box = QVBoxLayout()
+        title_box.setSpacing(3)
+        title = QLabel("About")
+        title.setObjectName("PageTitle")
+        sub = QLabel("What WhisperLM does and how to support or share it")
+        sub.setObjectName("PageSubtitle")
+        title_box.addWidget(title)
+        title_box.addWidget(sub)
+        outer.addLayout(title_box)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        inner.setObjectName("AboutInner")  # scoped, or the cards and buttons inside lose their fill
+        inner.setStyleSheet("QWidget#AboutInner { background: transparent; }")
+        cl = QVBoxLayout(inner)
+        cl.setContentsMargins(0, 0, 8, 8)
+        cl.setSpacing(14)
+
+        # 1. The app
+        card, box = self._about_card()
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        head.addWidget(_BrandMark(34))
+        name = QLabel(
+            f"WhisperLM<span style='font-size: 13px; font-weight: 400; color: {_TEXT_SECONDARY};'>"
+            f"&nbsp;&nbsp;v{__version__}</span>"
+        )
+        name.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 18px; font-weight: 600;")
+        head.addWidget(name)
+        head.addStretch(1)
+        box.addLayout(head)
+        box.addWidget(self._about_text(about.APP_SUMMARY))
+        links = QHBoxLayout()
+        links.setSpacing(8)
+        for label, url in (
+            ("Website", about.WEBSITE_URL),
+            ("Source code", about.REPO_URL),
+            ("What's new", about.RELEASES_URL),
+            ("Report a problem", about.ISSUES_URL),
+        ):
+            links.addWidget(self._link_button(label, url))
+        links.addStretch(1)
+        box.addLayout(links)
+        cl.addWidget(card)
+
+        # 2. Support
+        self._about_section(cl, "Buy me a coffee")
+        card, box = self._about_card(spacing=14)
+        box.addWidget(self._about_text(about.SUPPORT_TEXT))
+
+        coins = QHBoxLayout()
+        coins.setSpacing(4)
+        self._support_coin_btns: dict[str, QPushButton] = {}
+        for coin in about.SUPPORT_COINS:
+            btn = QPushButton(coin.name)
+            btn.setObjectName("SegBtn")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, s=coin.symbol: self._select_support_coin(s))
+            self._support_coin_btns[coin.symbol] = btn
+            coins.addWidget(btn)
+        coins.addStretch(1)
+        box.addLayout(coins)
+
+        detail = QHBoxLayout()
+        detail.setSpacing(18)
+        self._support_qr = _QrCode()
+        detail.addWidget(self._support_qr, 0, Qt.AlignmentFlag.AlignTop)
+
+        side = QVBoxLayout()
+        side.setSpacing(8)
+        self._support_coin_lbl = QLabel()
+        self._support_coin_lbl.setObjectName("SettingTitle")
+        self._support_address_lbl = QLabel()
+        self._support_address_lbl.setObjectName("AddressText")
+        self._support_address_lbl.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        self._support_address_lbl.setCursor(Qt.CursorShape.IBeamCursor)
+        self._support_note_lbl = QLabel()
+        self._support_note_lbl.setObjectName("SettingDesc")
+        self._support_note_lbl.setWordWrap(True)
+        self._support_copy_btn = QPushButton("Copy address")
+        self._support_copy_btn.setObjectName("PrimaryPillBtn")
+        self._support_copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._support_copy_btn.clicked.connect(self._copy_support_address)
+        side.addWidget(self._support_coin_lbl)
+        side.addWidget(self._support_address_lbl)
+        side.addWidget(self._support_note_lbl)
+        side.addStretch(1)
+        side.addWidget(self._support_copy_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        detail.addLayout(side, 1)
+        box.addLayout(detail)
+        cl.addWidget(card)
+        self._select_support_coin(about.SUPPORT_COINS[0].symbol)
+
+        # 3. Share
+        self._about_section(cl, "Share WhisperLM")
+        card, box = self._about_card()
+        box.addWidget(self._about_text("Know someone who types all day? Send them the link."))
+        links = QHBoxLayout()
+        links.setSpacing(8)
+        self._share_copy_btn = QPushButton("Copy link")
+        self._share_copy_btn.setObjectName("GhostPillBtn")
+        self._share_copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._share_copy_btn.clicked.connect(
+            lambda: self._copy_with_feedback(self._share_copy_btn, about.WEBSITE_URL, "Copy link")
+        )
+        links.addWidget(self._share_copy_btn)
+        for target in about.SHARE_TARGETS:
+            links.addWidget(self._link_button(target.label, target.url))
+        links.addStretch(1)
+        box.addLayout(links)
+        cl.addWidget(card)
+
+        built = QLabel(about.BUILT_WITH)
+        built.setObjectName("MutedMeta")
+        built.setWordWrap(True)
+        cl.addWidget(built)
+
+        cl.addStretch(1)
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
+        return page
+
+    def _select_support_coin(self, symbol: str) -> None:
+        coin = next(c for c in about.SUPPORT_COINS if c.symbol == symbol)
+        self._support_coin_lbl.setText(coin.name if coin.name == coin.symbol else f"{coin.name} ({coin.symbol})")
+        self._support_address_lbl.setText(coin.address)
+        self._support_note_lbl.setText(f"{coin.note} After you paste, check that it ends in {coin.address[-6:]}.")
+        self._support_qr.set_payload(coin.address, f"QR code for the {coin.name} address")
+        self._support_copy_btn.setText("Copy address")
+        for key, btn in self._support_coin_btns.items():
+            btn.setProperty("active", "true" if key == symbol else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _copy_support_address(self) -> None:
+        self._copy_with_feedback(self._support_copy_btn, self._support_address_lbl.text(), "Copy address")
+
+    def _copy_with_feedback(self, btn: QPushButton, text: str, label: str) -> None:
+        self._on_copy_text(text)
+        btn.setText("Copied")
+        QTimer.singleShot(1500, btn, lambda: btn.setText(label))
 
     def _toggle_data_panel(self) -> None:
         opening = self._data_panel.isHidden()
@@ -3445,6 +3732,19 @@ class FlowHubWindow(QMainWindow):
             pass
         return None
 
+    def _meeting_video_path(self, rec: MeetingRecord) -> Path | None:
+        if rec.status == "recording":
+            return None
+        base = self._meetings_dir or self.config.resolve_data_path(self.config.meetings_dir)
+        path = base / f"{rec.id}.mp4"
+        return path if path.is_file() and path.stat().st_size > 0 else None
+
+    def _play_selected_video(self) -> None:
+        rec = next((r for r in self._meetings if r.id == self._selected_meeting_id), None)
+        path = self._meeting_video_path(rec) if rec is not None else None
+        if path is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
     def _render_selected_meeting(self, rec: MeetingRecord) -> None:
         self._detail_title.setText(rec.title)
         state_lbl = {
@@ -3454,6 +3754,12 @@ class FlowHubWindow(QMainWindow):
             "completed": format_duration(rec.duration_seconds),
         }.get(rec.status, "")
         self._detail_meta.setText(f"{rec.app_name or 'Manual'}  ·  {rec.started_at}  ·  {state_lbl}")
+
+        video_path = self._meeting_video_path(rec)
+        self._btn_play_video.setVisible(video_path is not None)
+        if video_path is not None:
+            size_mb = video_path.stat().st_size / 1_000_000
+            self._detail_meta.setText(f"{self._detail_meta.text()}  ·  Video {size_mb:,.1f} MB")
 
         audio_path = self._resolve_meeting_audio_path(rec)
         self._audio_bar.load_file(audio_path, animate=getattr(self, "_page_ready", False) and self.isVisible())

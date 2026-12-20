@@ -2,8 +2,8 @@
   const REPO_OWNER = "sharif-git-dev";
   const REPO_NAME = "whisper-lm";
   const RELEASE_FALLBACK_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest`;
-  const ASSET_DIRECT_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v0.2.5/WhisperLM-Setup.exe`;
-  const PORTABLE_DIRECT_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v0.2.5/WhisperLM-Windows-x64.zip`;
+  const ASSET_DIRECT_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest/download/WhisperLM-Setup.exe`;
+  const PORTABLE_DIRECT_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest/download/WhisperLM-Windows-x64.zip`;
 
   // 1. WebAudio tactile Wispr-style "pop" sound cue (mirrors sound.py synthesis cleanly)
   let audioCtx = null;
@@ -75,6 +75,27 @@
   );
   document.querySelectorAll(".reveal").forEach((el) => revealObs.observe(el));
 
+  // Film: the black pill (or a click on the picture) starts it, then the browser's controls take over
+  const film = document.getElementById("filmVideo");
+  const filmPlay = document.getElementById("filmPlay");
+  if (film && filmPlay) {
+    film.controls = false;
+    filmPlay.hidden = false;
+    const startFilm = () => film.play().catch(() => {});
+    film.addEventListener("play", () => {
+      filmPlay.hidden = true;
+      film.controls = true;
+    });
+    film.addEventListener("click", () => {
+      if (!film.controls) startFilm();
+    });
+    filmPlay.addEventListener("click", startFilm);
+    // From the hero: let the page finish scrolling, or the first joke is over before you get there
+    document.getElementById("heroFilmLink")?.addEventListener("click", () => {
+      if (film.paused) setTimeout(startFilm, 700);
+    });
+  }
+
   // 3. Bento Card Cursor Spotlight
   document.querySelectorAll(".bento-card").forEach((card) => {
     card.addEventListener("pointermove", (e) => {
@@ -99,8 +120,6 @@
   const editorOut = document.getElementById("heroEditorText");
   const demoBtn = document.getElementById("heroDemoTrigger");
   const statusEl = document.getElementById("stageStatusText");
-  const langEnBtn = document.getElementById("stageModeEn");
-  const langBiBtn = document.getElementById("stageModeBi");
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const DEMOS = {
@@ -108,11 +127,6 @@
       raw: "uh hey team let's deploy the release tonight after QA finishes testing...",
       clean: "Hey team, let's deploy the release tonight after QA finishes testing.",
       langLabel: "English Only · Beam 5",
-    },
-    bi: {
-      raw: "um assalamu alaikum team let's ship it tomorrow inshallah...",
-      clean: "السلام عليكم team, let's ship it tomorrow إن شاء الله.",
-      langLabel: "Arabic + English · Auto",
     },
   };
 
@@ -125,7 +139,6 @@
   let busy = 0;
   let phase = 0;
   let rafId = null;
-  let activeDemoMode = "en";
   let runningDemo = false;
 
   function setBarState(state) {
@@ -166,7 +179,7 @@
   async function runHeroSimulation(withAudio = false) {
     if (runningDemo || !heroBar || !editorOut) return;
     runningDemo = true;
-    const scenario = DEMOS[activeDemoMode];
+    const scenario = DEMOS.en;
     if (withAudio) playPopSound();
     heroBar.classList.remove("is-hover");
 
@@ -217,21 +230,6 @@
     if (!heroBar || runningDemo) return;
     heroBar.classList.add("is-hover");
     setTimeout(() => heroBar.classList.remove("is-hover"), 1800);
-  }
-
-  if (langEnBtn && langBiBtn) {
-    langEnBtn.addEventListener("click", () => {
-      activeDemoMode = "en";
-      langEnBtn.classList.add("active");
-      langBiBtn.classList.remove("active");
-      runHeroSimulation(false);
-    });
-    langBiBtn.addEventListener("click", () => {
-      activeDemoMode = "bi";
-      langBiBtn.classList.add("active");
-      langEnBtn.classList.remove("active");
-      runHeroSimulation(false);
-    });
   }
 
   if (demoBtn) demoBtn.addEventListener("click", () => runHeroSimulation(true));
@@ -346,21 +344,6 @@
     });
   });
 
-  // 8. Interactive Arabic Switch Card
-  const arabicBtn = document.getElementById("cardArabicToggle");
-  const arabicTrack = document.getElementById("cardArabicTrack");
-  const arabicSample = document.getElementById("cardArabicSample");
-  let arabicOn = false;
-  if (arabicBtn && arabicTrack && arabicSample) {
-    arabicBtn.addEventListener("click", () => {
-      arabicOn = !arabicOn;
-      arabicTrack.classList.toggle("on", arabicOn);
-      arabicSample.innerHTML = arabicOn
-        ? `<strong>English + Arabic:</strong> السلام عليكم team, let's ship the update إن شاء الله.`
-        : `<strong>English Only:</strong> Hey team, let's ship the update this afternoon.`;
-    });
-  }
-
   // 9. Copy Install Command Button
   const copyBtn = document.getElementById("copyInstallBtn");
   const installCmd = document.getElementById("installCmdBox");
@@ -372,6 +355,51 @@
         setTimeout(() => (copyBtn.textContent = "Copy Command"), 1400);
       } catch (_) {}
     });
+  }
+
+  // 9b. Support section: one coin at a time, with copy. Without JS every panel stays visible.
+  const coinTabs = document.querySelector(".coin-tabs:not(.rust-tabs)");
+  if (coinTabs) {
+    const tabs = Array.from(coinTabs.querySelectorAll(".coin-tab"));
+    const panels = Array.from(document.querySelectorAll(".coin-panel"));
+    const pickCoin = (key) => {
+      tabs.forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.coin === key)));
+      panels.forEach((p) => (p.hidden = p.id !== `coin-${key}`));
+    };
+    tabs.forEach((t) => t.addEventListener("click", () => pickCoin(t.dataset.coin)));
+    panels.forEach((panel) => {
+      const btn = panel.querySelector(".coin-copy");
+      btn.hidden = false;
+      btn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(panel.dataset.address);
+          btn.textContent = "Copied";
+        } catch (_) {
+          window.getSelection().selectAllChildren(panel.querySelector(".coin-address"));
+          btn.textContent = "Press Ctrl + C";
+        }
+        setTimeout(() => (btn.textContent = "Copy address"), 1600);
+      });
+    });
+    coinTabs.hidden = false;
+    pickCoin(tabs[0].dataset.coin);
+  }
+
+  // The four designs of the Rust preview
+  const lookTabs = document.getElementById("lookTabs");
+  const lookShot = document.getElementById("lookShot");
+  if (lookTabs && lookShot) {
+    const tabs = [...lookTabs.querySelectorAll("[data-look]")];
+    const wanted = (look) => `rust/${look}.webp`;
+    lookTabs.hidden = false;
+    lookTabs.addEventListener("pointerenter", () => tabs.forEach((t) => (new Image().src = wanted(t.dataset.look))), { once: true });
+    tabs.forEach((tab) =>
+      tab.addEventListener("click", () => {
+        tabs.forEach((t) => t.setAttribute("aria-pressed", String(t === tab)));
+        lookShot.src = wanted(tab.dataset.look);
+        lookShot.alt = `The WhisperLM Rust preview in its ${tab.textContent} design: word count, a 30-day chart and recent dictations`;
+      }),
+    );
   }
 
   // 10. Dynamic Latest GitHub Release Lookup (populates live installer size + version cleanly)

@@ -14,6 +14,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 import numpy as np
+from PySide6.QtGui import QCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
@@ -39,17 +40,19 @@ from whisper_lm.meetings import (
     MeetingRecorderController,
     MeetingStore,
 )
+from whisper_lm.screen_recorder import CaptureTarget, ScreenRecorder, list_screens, list_windows
 from whisper_lm.servers import ServerManager
 from whisper_lm.sound import play_activation_sound
 from whisper_lm.streaming import LiveChunkTranscriber
 from whisper_lm.startup import sync_windows_startup
 from whisper_lm.sync import CloudSyncManager, SyncResult
+from whisper_lm.hub.window import FlowHubWindow
 from whisper_lm.ui import (
-    FlowHubWindow,
     FlowPillWidget,
     HistoryEntry,
     MeetingPillWidget,
     TrayController,
+    build_record_menu,
     current_timestamp,
 )
 from whisper_lm.updater import (
@@ -124,7 +127,7 @@ class WhisperLMApp:
         self.hud = FlowPillWidget(
             always_on=self.config.always_on_pill,
             on_toggle_dictate=self._on_toggle_press,
-            on_toggle_recording=self._toggle_manual_meeting,
+            on_toggle_recording=self._on_record_button,
             on_open_hub=lambda: self.window.open_page("home"),
             on_set_always_on=self._toggle_always_on_pill,
             dock=self.config.pill_dock,
@@ -135,7 +138,7 @@ class WhisperLMApp:
             config=self.config,
             on_save_config=self._apply_new_config,
             on_copy_text=self._copy_to_clipboard,
-            on_start_meeting=self._manual_start_meeting,
+            on_start_meeting=self._show_record_menu,
             on_stop_meeting=self._manual_stop_meeting,
             on_delete_meeting=self._delete_meeting,
             on_toggle_meeting_auto=self._toggle_meeting_auto,
@@ -199,6 +202,10 @@ class WhisperLMApp:
             is_llm_available=lambda: self.servers.llama_running,
             on_record_updated=self._on_meeting_record_updated,
         )
+        self.screen_recorder = ScreenRecorder(self.config.sample_rate, on_error=self._on_screen_error)
+        self.meeting_recorder.on_audio = self.screen_recorder.feed
+        self.meeting_recorder.on_capture_finished = self.screen_recorder.finish
+        self._record_menu = None
         self.meeting_detector = MeetingDetector(
             on_meeting_started=self._on_meeting_detected,
             on_meeting_ended=self._on_meeting_ended,
@@ -590,6 +597,7 @@ class WhisperLMApp:
             self._learn_lock.release()
 
     def _apply_new_config(self, new_cfg: AppConfig) -> None:
+        previous = self.config
         self.cloud_sync.record_dictionary_diff(self.config.custom_dictionary, new_cfg.custom_dictionary)
         relearn = (
             new_cfg.auto_dictionary_enabled != self.config.auto_dictionary_enabled
@@ -600,13 +608,17 @@ class WhisperLMApp:
         new_cfg.save(self.data_root / "config.json")
         self.config = new_cfg
         self.cloud_sync.update_config(new_cfg)
-        self.recorder = self._make_recorder()
+        if (previous.sample_rate, previous.input_device) != (new_cfg.sample_rate, new_cfg.input_device):
+            self.recorder = self._make_recorder()
         self.meeting_recorder.config = new_cfg
-        self.meeting_detector.set_enabled(new_cfg.meeting_auto_detect)
-        self.hotkeys.update_hotkeys(new_cfg.hotkey_hold, new_cfg.hotkey_toggle)
+        if previous.meeting_auto_detect != new_cfg.meeting_auto_detect:
+            self.meeting_detector.set_enabled(new_cfg.meeting_auto_detect)
+        if (previous.hotkey_hold, previous.hotkey_toggle) != (new_cfg.hotkey_hold, new_cfg.hotkey_toggle):
+            self.hotkeys.update_hotkeys(new_cfg.hotkey_hold, new_cfg.hotkey_toggle)
         self.hud.set_always_on(new_cfg.always_on_pill)
         self.hud.set_hotkey_label(hotkey_display_label(new_cfg.hotkey_hold))
-        sync_windows_startup(new_cfg.launch_at_startup)
+        if previous.launch_at_startup != new_cfg.launch_at_startup:
+            sync_windows_startup(new_cfg.launch_at_startup)
         self.tray.sync_config(new_cfg)
         self.cloud_sync.trigger_async()
         if relearn and new_cfg.auto_dictionary_enabled:
@@ -650,6 +662,60 @@ class WhisperLMApp:
             )
         except Exception:
             self.hud.state_requested.emit("error", "Mic capture error", 2000)
+
+    def _on_record_button(self) -> None:
+        if self.meeting_recorder.is_recording:
+            self._manual_stop_meeting()
+        else:
+            self._show_record_menu()
+
+    def _show_record_menu(self) -> None:
+        try:
+            screens, windows = list_screens(), list_windows()
+        except Exception:
+            _logger.exception("Could not list capture sources")
+            screens, windows = [], []
+        self._record_menu = build_record_menu(
+            screens,
+            windows,
+            self.config.screen_video_quality,
+            on_audio=self._manual_start_meeting,
+            on_target=self._start_screen_recording,
+            on_quality=self._set_video_quality,
+        )
+        self._record_menu.popup(QCursor.pos())
+
+    def _set_video_quality(self, quality: str) -> None:
+        self.config.screen_video_quality = quality
+        self._persist_config()
+
+    def _start_screen_recording(self, target: CaptureTarget) -> None:
+        is_window = target.kind == "window"
+        try:
+            started = self._start_meeting_capture(
+                title=target.label if is_window else "Screen recording",
+                app_name="App window" if is_window else "Screen",
+                auto_detected=False,
+            )
+            record = self.meeting_recorder.current_record
+            if not started or record is None:
+                return
+        except Exception:
+            self.hud.state_requested.emit("error", "Mic capture error", 2000)
+            return
+        path = self.meeting_store.video_path(record)
+        record.video_file = path.name
+        try:
+            ok = self.screen_recorder.start(target, path, self.config.screen_video_quality)
+        except Exception:
+            _logger.exception("Screen recording failed to start")
+            ok = False
+            self._on_screen_error("")
+        if not ok:
+            record.video_file = ""
+
+    def _on_screen_error(self, _message: str) -> None:
+        self.hud.state_requested.emit("error", "Video stopped, audio still recording", 3000)
 
     def _manual_stop_meeting(self) -> None:
         self.meeting_detector.mark_manually_stopped()
@@ -852,10 +918,11 @@ class WhisperLMApp:
         self.hotkeys.stop()
         self.meeting_detector.stop()
         self.meeting_recorder.shutdown()
+        self.screen_recorder.shutdown()
         self.asr.close()
         self.cleanup.close()
         self.servers.stop()
-        self.window.stop_audio_playback()
+        self.window.shut()
         self.hud.hide()
         self.meeting_pill.hide()
         self.tray.hide()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+import logging
 import subprocess
 import time
 from ctypes import wintypes
@@ -12,6 +13,8 @@ from pathlib import Path
 import httpx
 
 from whisper_lm.config import AppConfig
+
+_logger = logging.getLogger("whisper_lm")
 
 CREATE_NO_WINDOW = 0x08000000
 
@@ -128,30 +131,54 @@ class ServerManager:
         """Start configured local inference servers and wait until healthy."""
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self._start_whisper()
-        if self.config.llm_cleanup_enabled or self.config.meeting_cleanup_enabled or self.config.meeting_summary_enabled:
-            llama_bin = self.config.resolve_path(self.config.llama_server_path)
-            llama_model = self.config.resolve_path(self.config.llama_model_path)
-            if llama_bin.exists() and llama_model.exists():
-                self._start_llama()
+        wants_llama = (
+            self.config.llm_cleanup_enabled or self.config.meeting_cleanup_enabled or self.config.meeting_summary_enabled
+        ) and self._llama_installed()
+        if wants_llama:
+            self._start_llama()
 
         self._wait_until_ready(self.whisper_base_url, "/", self._whisper_proc, "whisper-server", wait_timeout_s)
-        if self._llama_proc is not None:
-            self._wait_until_ready(self.llama_base_url, "/health", self._llama_proc, "llama-server", wait_timeout_s)
+        if wants_llama:
+            self._wait_for_llama(wait_timeout_s)
 
     def ensure_llama_started(self, wait_timeout_s: float = 60.0) -> bool:
         """Start llama-server on demand if enabled later via UI settings."""
         if self.llama_running:
             return True
-        llama_bin = self.config.resolve_path(self.config.llama_server_path)
-        llama_model = self.config.resolve_path(self.config.llama_model_path)
-        if not (llama_bin.exists() and llama_model.exists()):
+        if not self._llama_installed():
             return False
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self._start_llama()
-        if self._llama_proc is not None:
+        return self._wait_for_llama(wait_timeout_s)
+
+    def _llama_installed(self) -> bool:
+        return all(
+            self.config.resolve_path(path).exists()
+            for path in (self.config.llama_server_path, self.config.llama_model_path)
+        )
+
+    def _wait_for_llama(self, wait_timeout_s: float) -> bool:
+        """Wait for llama-server, and return False if it can't be used on this PC.
+
+        Dictation works without the clean-up model, so a failure here must not stop the app from starting.
+        """
+        try:
             self._wait_until_ready(self.llama_base_url, "/health", self._llama_proc, "llama-server", wait_timeout_s)
             return True
-        return False
+        except TimeoutError:
+            _logger.warning("llama-server is still loading after %.0f s; going on without it", wait_timeout_s)
+            return False
+        except RuntimeError as exc:
+            _logger.warning("%s Trying again without choosing a graphics card.", exc)
+        # No such card, or too little memory on it. Without --device and --gpu-layers, llama.cpp
+        # uses whatever it finds and loads as much of the model there as fits, down to the processor.
+        self._start_llama(choose_card=False)
+        try:
+            self._wait_until_ready(self.llama_base_url, "/health", self._llama_proc, "llama-server", wait_timeout_s)
+            return True
+        except (RuntimeError, TimeoutError) as exc:
+            _logger.warning("%s Dictation goes on without clean-up and summaries.", exc)
+            return False
 
     def _start_whisper(self) -> None:
         if self._whisper_proc is not None and self._whisper_proc.poll() is None:
@@ -194,7 +221,7 @@ class ServerManager:
         )
         _assign_to_job(self._job_handle, self._whisper_proc)
 
-    def _start_llama(self) -> None:
+    def _start_llama(self, choose_card: bool = True) -> None:
         if self._llama_proc is not None and self._llama_proc.poll() is None:
             return
         exe = self.config.resolve_path(self.config.llama_server_path)
@@ -208,10 +235,7 @@ class ServerManager:
             self.config.llama_host,
             "--port",
             str(self.config.llama_port),
-            "--device",
-            self.config.llama_device,
-            "--gpu-layers",
-            "all",
+            *(["--device", self.config.llama_device, "--gpu-layers", "all"] if choose_card else []),
             "--ctx-size",
             str(self.config.llama_ctx_size),
             "--flash-attn",

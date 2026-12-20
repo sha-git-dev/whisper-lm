@@ -745,6 +745,7 @@ class MeetingRecord:
     cleaned_transcript: str = ""
     summary: str = ""
     audio_file: str = ""
+    video_file: str = ""
     status: str = "recording"  # "recording" | "cleaning" | "summarizing" | "completed"
     auto_detected: bool = False
 
@@ -810,9 +811,13 @@ class MeetingStore:
         except OSError:
             return False
 
+    def video_path(self, record: MeetingRecord) -> Path:
+        return self.directory / f"{record.id}.mp4"
+
     def delete(self, meeting_id: str) -> None:
         safe_id = Path(meeting_id).name
-        candidates = {self.directory / f"{safe_id}{ext}" for ext in (".json", ".md", ".wav")}
+        candidates = {self.directory / f"{safe_id}{ext}" for ext in (".json", ".md", ".wav", ".mp4")}
+        candidates |= {self.directory / "previews" / f"{safe_id}{ext}" for ext in (".jpg", ".wave")}
         json_path = self.directory / f"{safe_id}.json"
         if json_path.exists():
             try:
@@ -899,6 +904,9 @@ class MeetingRecorderController:
         self.store = store
         self._is_llm_available = is_llm_available
         self._on_record_updated = on_record_updated
+        # Optional taps used by the screen recorder; called from the worker thread.
+        self.on_audio: Callable[[np.ndarray, float], None] | None = None
+        self.on_capture_finished: Callable[[], None] | None = None
 
         self._lock = threading.Lock()
         self._capture: DualStreamAudioCapture | None = None
@@ -1136,6 +1144,8 @@ class MeetingRecorderController:
         try:
             while not self._stop_event.wait(0.45):
                 drained = self._read_capture_channels(capture, stop=False)
+                if self.on_audio is not None:
+                    self.on_audio(drained.mixed, time.monotonic())
                 if drained.mixed.size > 0:
                     if audio_writer is not None:
                         audio_writer.write(drained.mixed)
@@ -1191,6 +1201,8 @@ class MeetingRecorderController:
 
             # Flush any buffered speech + trailing capture audio cleanly on stop
             trailing = self._read_capture_channels(capture, stop=True)
+            if self.on_audio is not None:
+                self.on_audio(trailing.mixed, time.monotonic())
             if trailing.mixed.size > 0:
                 if audio_writer is not None:
                     audio_writer.write(trailing.mixed)
@@ -1204,6 +1216,8 @@ class MeetingRecorderController:
                 chunk_start_secs = max(0, int((time.monotonic() - self._started_monotonic) - (final_mixed.size / sr)))
                 self._flush_channels(record, final_mic, final_loop, final_mixed, tracker, chunk_start_secs)
         finally:
+            if self.on_capture_finished is not None:
+                self.on_capture_finished()
             if audio_writer is not None and audio_writer.close():
                 with self._lock:
                     record.audio_file = audio_path.name

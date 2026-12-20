@@ -1,6 +1,7 @@
 """Tests for AppConfig persistence and Whisper prompt construction."""
 
 from pathlib import Path
+import re
 import sys
 
 import pytest
@@ -47,6 +48,23 @@ def test_whisper_prompt_respects_arabic_mode() -> None:
     )
     assert "Latin" in cfg_lat.build_whisper_prompt()
     assert "Inshallah" in cfg_lat.build_whisper_prompt()
+
+
+def test_bilingual_prompt_shows_both_languages_and_ends_in_english() -> None:
+    """An English-only prompt made Whisper translate Arabic speech, or drop one language of a mixed sentence."""
+    arabic = re.compile(r"[\u0600-\u06FF]")
+    prompt = AppConfig(whisper_language="auto", arabic_output_mode="arabic_script").build_whisper_prompt()
+
+    letters = [m.end() for m in arabic.finditer(prompt)]
+    assert letters, "the prompt has to show Arabic written in Arabic script"
+    # Whisper leans towards the language the prompt ends in, and this mode is mainly for English.
+    assert len(re.findall(r"[A-Za-z]+", prompt[letters[-1]:])) >= 4
+
+    for cfg in (
+        AppConfig(whisper_language="en"),
+        AppConfig(whisper_language="auto", arabic_output_mode="transliterated"),
+    ):
+        assert not arabic.search(cfg.build_whisper_prompt())
 
 
 def test_meeting_config_defaults_and_backward_compat(tmp_path: Path) -> None:
