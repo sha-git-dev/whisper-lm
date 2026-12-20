@@ -1,0 +1,5 @@
+# The old Python app (v0.2.x) is kept here until the Rust app in desktop/
+# becomes the stable release. Leave it out of GitHub's language count.
+src/** linguist-detectable=false
+tests/** linguist-detectable=false
+scripts/** linguist-detectable=false

@@ -11,7 +11,7 @@ text() { editor; echo nothing | timeout 2 xclip -i -selection clipboard >/dev/nu
 wait_text() { for _ in $(seq 1 "$2"); do text | grep -qi "$1" && return 0; sleep 1; done; return 1; }
 clear_text() { editor; xdotool key ctrl+a; xdotool key BackSpace; sleep 0.3; text | grep -qi country && say_result FAIL "the editor is empty again"; }
 hold() { xdotool keydown ctrl keydown super; sleep "$1"; xdotool keyup super keyup ctrl; }
-front() { xprop -id "$(xdotool getactivewindow)" WM_CLASS; }
+front() { xdotool getactivewindow getwindowname; }
 
 # ---- a desktop with a screen, a window manager, see-through windows and sound
 export DISPLAY=:77 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1; unset WAYLAND_DISPLAY
@@ -52,7 +52,6 @@ check "holding Ctrl + Super types what was said" 'wait_text country 45'
 text > "$out/typed.txt"; cat "$out/typed.txt"; echo; shot 3-typed
 
 # ---- the floating bar
-xwininfo -root -tree | grep -i whisper > "$out/windows.txt"; cat "$out/windows.txt"
 clear_text
 eval "$(xdotool search --name '^WhisperLM Dock$' getwindowgeometry --shell 2>/dev/null | grep -E '^(X|Y|WIDTH|HEIGHT)=')"
 echo "bar at ${X:-?} ${Y:-?}, ${WIDTH:-?} x ${HEIGHT:-?}" | tee "$out/places.txt"
