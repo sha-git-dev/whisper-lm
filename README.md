@@ -6,11 +6,11 @@ Private, GPU-accelerated Windows voice dictation, automatic meeting recording, m
 
 - **Watch it work, 49 seconds with sound:** https://sharif-git-dev.github.io/whisper-lm/#film
 - **Website & Download:** https://sharif-git-dev.github.io/whisper-lm/
-- **New, built in Rust, for Windows, Mac and Linux (preview):** https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.5
+- **New, built in Rust, for Windows, Mac and Linux (preview):** https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.6
 - **Latest Windows Release:** https://github.com/sharif-git-dev/whisper-lm/releases/latest
 
 ## The Rust version
-The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface). Its code is in [`desktop/`](desktop), and you can download the preview for [Windows](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Preview-Setup.exe), [Mac with an Apple chip](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Mac-Apple-chip.dmg) [Mac with an Intel chip](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Mac-Intel.dmg), [Ubuntu and Debian](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Linux.deb) or [other Linux systems](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.5/WhisperLM-Linux.AppImage). It installs next to the current version and leaves its data alone.
+The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface). Its code is in [`desktop/`](desktop), and you can download the preview for [Windows](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Preview-Setup.exe), [Mac with an Apple chip](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Apple-chip.dmg) [Mac with an Intel chip](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Intel.dmg), [Ubuntu and Debian](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.deb) or [other Linux systems](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.AppImage). It installs next to the current version and leaves its data alone.
 
 ![The Rust preview in its Glass design](docs/rust/glass.webp)
 
@@ -18,7 +18,7 @@ The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface
 - **Record a screen or one app:** every screen and open window is shown with a live preview before you start.
 - **Meetings play inside the app:** video, sound wave, transcript and summary on one page.
 - **Dictionary suggestions** with a plain yes or no.
-- **Works without a graphics card:** a small app plus a speech model from 78 MB to 1.6 GB. If the current WhisperLM is installed, the preview uses its Vulkan engine. On Macs with an Apple chip it uses the built-in graphics through Metal.
+- **Works without a graphics card:** a small app plus a speech model from 78 MB to 1.6 GB. On Windows it uses the graphics card through Vulkan if there is one. On Macs with an Apple chip it uses the built-in graphics through Metal.
 - **Tells you when it fails:** if a dictation doesn't come through, the bar says so within seconds and keeps the recording so you can try again.
 - **Your choice of engine:** local Whisper, or your own key for Gemini, OpenAI, Groq, Deepgram or any OpenAI-compatible service. Nothing is uploaded until you approve it.
 

@@ -4,6 +4,8 @@ mod capture;
 mod dock;
 mod engines;
 mod hotkeys;
+#[cfg(windows)]
+mod instance;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -454,6 +456,10 @@ fn main() {
         }
         linux::prepare();
     }
+    #[cfg(windows)]
+    if instance::tell_running() {
+        return;
+    }
     tauri::Builder::default()
         .setup(|app| {
             let folder = data(app.handle()).map_err(std::io::Error::other)?;
@@ -470,6 +476,8 @@ fn main() {
             servers::set_data_dir(folder);
             #[cfg(target_os = "linux")]
             linux::listen(app.handle().clone(), show_main);
+            #[cfg(windows)]
+            instance::listen(app.handle().clone(), show_main);
             dock::create(app.handle())?;
 
             let open_item = MenuItemBuilder::with_id("open", "Open WhisperLM").build(app)?;
@@ -520,8 +528,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Closing only hides the window. WhisperLM keeps running by the clock until "Quit" is chosen there.
+                api.prevent_close();
                 if window.label() == "main" {
-                    api.prevent_close();
                     let _ = window.hide();
                 }
             }

@@ -400,4 +400,29 @@ mod tests {
         println!("{text}");
         assert!(text.to_lowercase().contains("country"));
     }
+
+    /// Run the built test program from a folder outside the project: from inside it, the project's own engines are found.
+    #[test]
+    #[ignore = "Needs WLM_TEST_DIR (a folder with the model), WLM_TEST_MODEL and WLM_LIVE_WAV"]
+    fn live_dictation_speed() {
+        let dir = PathBuf::from(std::env::var_os("WLM_TEST_DIR").unwrap());
+        let id = std::env::var("WLM_TEST_MODEL").unwrap();
+        let wav = PathBuf::from(std::env::var_os("WLM_LIVE_WAV").unwrap());
+        let samples = crate::audio::read_wav(&wav).unwrap();
+        println!("engine: {:?}", crate::servers::whisper_server_bin());
+        println!("graphics: {:?}", crate::servers::detect_vulkan_gpu());
+        let runs = std::env::var("WLM_TEST_RUNS").map_or(2, |n| n.parse().unwrap());
+        for _ in 0..runs {
+            let t = std::time::Instant::now();
+            let text = local(&dir, &id, &samples, "en", "").unwrap();
+            println!("{} ms for {:.1} s of speech: {text}", t.elapsed().as_millis(), samples.len() as f64 / 16000.);
+        }
+        // Nobody speaking is not a broken engine: it must not load the model a second time on the processor.
+        if crate::servers::whisper_server_bin().is_some() {
+            let silence = vec![0.0; 48000];
+            println!("silence heard as: {:?}", local(&dir, &id, &silence, "en", ""));
+            assert!(CACHE.lock().unwrap().is_none(), "fell back to the processor");
+        }
+        crate::servers::stop_all();
+    }
 }

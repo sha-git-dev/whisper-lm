@@ -159,13 +159,14 @@ pub fn set_data_dir(dir: PathBuf) {
 
 pub fn search_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        roots.push(PathBuf::from(local_app_data).join("Programs/WhisperLM"));
-    }
+    // This app's own engines come first. The older WhisperLM's are only there while that app is installed.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             roots.push(dir.to_path_buf());
         }
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local_app_data).join("Programs/WhisperLM"));
     }
     if let Ok(cwd) = std::env::current_dir() {
         roots.push(cwd.clone());
@@ -302,6 +303,9 @@ pub fn detect_vulkan_gpu() -> (usize, String) {
                     if let Some(found) = parse_vulkan_devices(&combined) {
                         return found;
                     }
+                    if out.status.success() {
+                        return (0, String::new());
+                    }
                 }
             }
             if whisper_server_bin().is_some() {
@@ -365,6 +369,11 @@ fn wait_ready(port: u16, path: &str, timeout: Duration, check_whisper: bool) -> 
     ))
 }
 
+/// Half the processor, so the rest of the computer keeps working.
+fn cpu_threads() -> usize {
+    (thread::available_parallelism().map_or(2, usize::from) / 2).clamp(1, 8)
+}
+
 pub fn ensure_whisper_server(model_path: &Path) -> Result<u16> {
     // Reuse existing WhisperLM server on 8178 if it is already running and matches large-v3-turbo.
     if model_path
@@ -382,7 +391,7 @@ pub fn ensure_whisper_server(model_path: &Path) -> Result<u16> {
         return Err("Selected Whisper model file was not found.".into());
     }
 
-    let (dev_idx, _) = detect_vulkan_gpu();
+    let (dev_idx, gpu) = detect_vulkan_gpu();
 
     {
         let mut st = state().lock().map_err(err)?;
@@ -414,13 +423,19 @@ pub fn ensure_whisper_server(model_path: &Path) -> Result<u16> {
                 "--flash-attn",
                 "--no-timestamps",
             ])
+            .args(if gpu.is_empty() {
+                vec!["--no-gpu".to_owned(), "--threads".to_owned(), cpu_threads().to_string()]
+            } else {
+                vec![]
+            })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
+            // On the processor it runs below normal priority, so other apps stay smooth.
+            cmd.creation_flags(if gpu.is_empty() { 0x0800_4000 } else { 0x0800_0000 });
         }
         let child = cmd.spawn().map_err(err)?;
         #[cfg(target_os = "windows")]
@@ -525,6 +540,7 @@ pub fn ensure_llama_server() -> Result<u16> {
     Ok(MANAGED_LLAMA_PORT)
 }
 
+/// Returns an empty text when nobody spoke. That isn't a failure, so it must not start the slower engine.
 pub fn transcribe_via_vulkan_server(
     model_path: &Path,
     wav: Vec<u8>,
@@ -532,6 +548,7 @@ pub fn transcribe_via_vulkan_server(
     prompt: &str,
 ) -> Result<String> {
     let port = ensure_whisper_server(model_path)?;
+    let seconds = wav.len() as u64 / 32_000;
     let part = Part::bytes(wav)
         .file_name("speech.wav")
         .mime_str("audio/wav")
@@ -545,7 +562,7 @@ pub fn transcribe_via_vulkan_server(
         form = form.text("prompt", prompt.to_owned());
     }
     let resp = Client::builder()
-        .timeout(Duration::from_secs(180))
+        .timeout(Duration::from_secs(180 + seconds * 10))
         .build()
         .map_err(err)?
         .post(format!("http://127.0.0.1:{port}/inference"))
@@ -564,8 +581,7 @@ pub fn transcribe_via_vulkan_server(
     json["text"]
         .as_str()
         .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "No speech detected.".into())
+        .ok_or_else(|| "Unexpected response from local Vulkan Whisper server.".into())
 }
 
 pub fn complete_via_llama_server(system: &str, user: &str, summary: bool) -> Result<String> {

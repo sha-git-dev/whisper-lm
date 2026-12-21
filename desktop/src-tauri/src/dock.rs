@@ -146,6 +146,8 @@ fn geometry(origin: (i32, i32), size: (u32, u32), scale: f64, right: bool) -> (i
 mod win32_dock {
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    /// Puts a window on the taskbar whatever its other flags say, so the bar must not have it.
+    const WS_EX_APPWINDOW: isize = 0x0004_0000;
     const WS_EX_NOACTIVATE: isize = 0x0800_0000;
     const WS_EX_TRANSPARENT: isize = 0x0000_0020;
     const HWND_TOPMOST: isize = -1;
@@ -190,7 +192,7 @@ mod win32_dock {
             unsafe {
                 let h = hwnd.0 as isize;
                 let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-                let base = ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                let base = (ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
                 let next = if pass_through {
                     base | WS_EX_TRANSPARENT
                 } else {
@@ -215,7 +217,7 @@ mod win32_dock {
             unsafe {
                 let handle = hwnd.0 as isize;
                 let ex = GetWindowLongPtrW(handle, GWL_EXSTYLE);
-                let mut next = ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                let mut next = (ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
                 if pass_through {
                     next |= WS_EX_TRANSPARENT;
                 } else {

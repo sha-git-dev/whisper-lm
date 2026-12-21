@@ -548,3 +548,22 @@ test("a failed or stuck dictation says so", async (t) => {
   assert.equal(said.at(-1), "Something went wrong");
   assert.match(banner(), /still here, so you can try again/);
 });
+
+test("says when the biggest model would run on the processor", async (t) => {
+  const big = {
+    platform: "windows", arch: "x86_64", free: 300e9, ram: 32 * 2 ** 30, cores: 20, ready: ["large-v3-turbo"],
+    devices: [], drives: [], legacyAvailable: false,
+    models: [{ id: "large-v3-turbo", name: "Whisper Large v3 Turbo", file: "ggml-large-v3-turbo.bin", note: "", ram: 16, bytes: 1 }],
+  };
+  const engines = { vulkan: false, vulkanLarge: false, qwen: false, ffmpeg: true };
+  for (const [vulkanServer, gpuName] of [[false, ""], [true, "AMD Radeon RX 9070 XT"]]) {
+    await t.test(gpuName || "no graphics card", async (t) => {
+      const { w, click } = await setup(t, {
+        storage: { model: "large-v3-turbo" },
+        hw: { ...big, engines: { ...engines, vulkanServer, gpuName } },
+      });
+      await click("Settings");
+      assert.equal(/Slow here: no graphics card found/.test(w.document.body.textContent), !vulkanServer);
+    });
+  }
+});

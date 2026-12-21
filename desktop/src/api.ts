@@ -101,6 +101,10 @@ export const clock = (n: number) => {
   return `${m}:${String(s).padStart(2, "0")}`;
 };
 
+/** The biggest model takes a long time on a processor. */
+export const slowHere = (m: { id: string }, hw: Hardware) =>
+  m.id === "large-v3-turbo" && !hw.engines?.vulkanServer && !hw.engines?.metal;
+
 export function recommend(hw: Hardware) {
   const ram = hw.ram / 2 ** 30;
   const allowed = hw.models.filter(

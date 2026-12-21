@@ -48,6 +48,7 @@ import {
   mb,
   gb,
   recommend,
+  slowHere,
   suggestions,
   playChime,
   within,
@@ -1926,7 +1927,7 @@ function App() {
                     <Cpu /> Local GPU Transcription (Vulkan)
                   </h2>
                   <p>
-                    Detected your existing WhisperLM Vulkan engine — zero extra
+                    Uses the speech models from your older WhisperLM. No extra
                     download needed.
                   </p>
                   {hw.engines.vulkan && (
@@ -1942,8 +1943,8 @@ function App() {
                           <em className="rec-tag">Fastest on this PC</em>
                         </div>
                         <p>
-                          GPU-accelerated Whisper Large v3 Turbo using your
-                          installed Vulkan engine.
+                          Runs on your graphics card, so the rest of the
+                          computer stays smooth.
                         </p>
                       </div>
                       <button
@@ -2005,7 +2006,7 @@ function App() {
               </h2>
               <p>
                 {hw.engines?.vulkanServer
-                  ? `Your ${hw.engines.gpuName || "Vulkan GPU"} accelerates these models automatically when selected. On PCs or Macs without a Vulkan engine, they fall back to portable CPU.`
+                  ? `Your ${hw.engines.gpuName || "Vulkan GPU"} runs these models, so the rest of the computer stays smooth.`
                   : hw.engines?.metal
                     ? `They run offline on your ${hw.engines.gpuName || "Apple chip"}'s graphics part. Bigger models get names and accents right more often.`
                     : "Portable multilingual Whisper models that run offline on almost any CPU with no dedicated GPU required. Allow 100 MB of extra free disk space beyond the model size."}
@@ -2064,6 +2065,9 @@ function App() {
                       <p>
                         {mb(m.bytes)} download · {m.ram} GB RAM suggested
                         {m.note ? " · " + m.note : ""}
+                        {slowHere(m, hw)
+                          ? " · Slow here: no graphics card found, so it runs on the processor"
+                          : ""}
                         {!fits && !installed ? " · Low disk space" : ""}
                       </p>
                     </div>

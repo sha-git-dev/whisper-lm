@@ -64,6 +64,10 @@ jobs:
         with:
           path: desktop/src-tauri/binaries/llama-server-${{ matrix.target }}
           key: llama-${{ matrix.target }}-${{ hashFiles('desktop/src-tauri/*/build.sh') }}
+      - name: Get the graphics-card engines
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: src-tauri/windows/engines.ps1
       - name: Build the Mac helper and the text engine
         if: runner.os == 'macOS'
         run: src-tauri/macos/build.sh ${{ matrix.target }}

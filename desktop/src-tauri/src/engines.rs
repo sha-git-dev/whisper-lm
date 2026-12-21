@@ -376,33 +376,11 @@ pub fn hosted(
 }
 
 // Reuse existing Windows WhisperLM Vulkan engines when installed (or adjacent to the binary/repo).
-fn search_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        roots.push(PathBuf::from(local_app_data).join("Programs/WhisperLM"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd.clone());
-        if let Some(parent) = cwd.parent() {
-            roots.push(parent.to_path_buf());
-        }
-        if let Some(grand) = cwd.parent().and_then(|p| p.parent()) {
-            roots.push(grand.to_path_buf());
-        }
-    }
-    roots
-}
-
 fn find_engine(bin_rel: &str, model_rel: &str) -> Option<(PathBuf, PathBuf)> {
     if !cfg!(windows) {
         return None;
     }
-    for root in search_roots() {
+    for root in crate::servers::search_roots() {
         let exe = root.join(bin_rel);
         let model = root.join(model_rel);
         if exe.is_file() && model.is_file() {
@@ -466,7 +444,9 @@ fn can_film() -> bool {
 
 pub fn available() -> serde_json::Value {
     let (_, gpu_name) = crate::servers::detect_vulkan_gpu();
-    let has_whisper_server = crate::servers::whisper_server_bin().is_some();
+    // The engine files are always here on Windows. They only count as a graphics engine if there is a card to run on.
+    let has_whisper_server =
+        crate::servers::whisper_server_bin().is_some() && !gpu_name.is_empty();
     let has_llama_server = crate::servers::llama_server_bin().is_some();
     #[cfg(target_os = "linux")]
     let toggle_command = crate::linux::toggle_command();
