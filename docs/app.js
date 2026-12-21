@@ -1,5 +1,5 @@
 (() => {
-  const REPO_OWNER = "sharif-git-dev";
+  const REPO_OWNER = "sha-git-dev";
   const REPO_NAME = "whisper-lm";
   const RELEASE_FALLBACK_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest`;
   const ASSET_DIRECT_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest/download/WhisperLM-Setup.exe`;

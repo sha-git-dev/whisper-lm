@@ -2,15 +2,15 @@
 
 Private, GPU-accelerated Windows voice dictation, automatic meeting recording, multi-speaker separation, and local AI summarization powered by **whisper.cpp (Vulkan)**, **Silero VAD (ONNX)**, and **llama.cpp (Vulkan)**.
 
-[![Holding Ctrl and Win while talking: WhisperLM types the sentence and drops the "um"s](docs/video/readme.webp)](https://sharif-git-dev.github.io/whisper-lm/#film)
+[![Holding Ctrl and Win while talking: WhisperLM types the sentence and drops the "um"s](docs/video/readme.webp)](https://sha-git-dev.github.io/whisper-lm/#film)
 
-- **Watch it work, 49 seconds with sound:** https://sharif-git-dev.github.io/whisper-lm/#film
-- **Website & Download:** https://sharif-git-dev.github.io/whisper-lm/
-- **New, built in Rust, for Windows, Mac and Linux (preview):** https://github.com/sharif-git-dev/whisper-lm/releases/tag/v0.3.0-preview.6
-- **Latest Windows Release:** https://github.com/sharif-git-dev/whisper-lm/releases/latest
+- **Watch it work, 49 seconds with sound:** https://sha-git-dev.github.io/whisper-lm/#film
+- **Website & Download:** https://sha-git-dev.github.io/whisper-lm/
+- **New, built in Rust, for Windows, Mac and Linux (preview):** https://github.com/sha-git-dev/whisper-lm/releases/tag/v0.3.0-preview.6
+- **Latest Windows Release:** https://github.com/sha-git-dev/whisper-lm/releases/latest
 
 ## The Rust version
-The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface). Its code is in [`desktop/`](desktop), and you can download the preview for [Windows](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Preview-Setup.exe), [Mac with an Apple chip](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Apple-chip.dmg) [Mac with an Intel chip](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Intel.dmg), [Ubuntu and Debian](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.deb) or [other Linux systems](https://github.com/sharif-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.AppImage). It installs next to the current version and leaves its data alone.
+The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface). Its code is in [`desktop/`](desktop), and you can download the preview for [Windows](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Preview-Setup.exe), [Mac with an Apple chip](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Apple-chip.dmg) [Mac with an Intel chip](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Intel.dmg), [Ubuntu and Debian](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.deb) or [other Linux systems](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.AppImage). It installs next to the current version and leaves its data alone.
 
 ![The Rust preview in its Glass design](docs/rust/glass.webp)
 
@@ -46,11 +46,11 @@ Not in the preview yet: automatic call detection, speaker labels, live transcrip
 ## Quick Install
 
 ### Option 1: Windows Installer (.exe) & Portable App
-Download **`WhisperLM-Setup.exe`** from the [Releases page](https://github.com/sharif-git-dev/whisper-lm/releases/latest) and run it directly—no zip extraction or Python needed (or grab **`WhisperLM-Windows-x64.zip`** if you prefer a portable folder). On first launch, WhisperLM opens automatically and downloads required AI models into `models/`.
+Download **`WhisperLM-Setup.exe`** from the [Releases page](https://github.com/sha-git-dev/whisper-lm/releases/latest) and run it directly—no zip extraction or Python needed (or grab **`WhisperLM-Windows-x64.zip`** if you prefer a portable folder). On first launch, WhisperLM opens automatically and downloads required AI models into `models/`.
 
 ### Option 2: Run from Source
 ```powershell
-git clone https://github.com/sharif-git-dev/whisper-lm.git
+git clone https://github.com/sha-git-dev/whisper-lm.git
 cd whisper-lm
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 wscript start_silent.vbs
@@ -64,7 +64,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1
 ## About & Support
 WhisperLM is free, with no paid version and nothing locked.
 
-If it saves you time and you'd like to say thanks, you can [buy me a coffee with crypto](https://sharif-git-dev.github.io/whisper-lm/#support) (Bitcoin, Ethereum, Solana, Tron, Litecoin, Dogecoin or XRP). The same addresses are in the app under **About**. Telling a friend or starring the repo helps just as much.
+If it saves you time and you'd like to say thanks, you can [buy me a coffee with crypto](https://sha-git-dev.github.io/whisper-lm/#support) (Bitcoin, Ethereum, Solana, Tron, Litecoin, Dogecoin or XRP). The same addresses are in the app under **About**. Telling a friend or starring the repo helps just as much.
 
 ## License
 [MIT](LICENSE). WhisperLM is built on whisper.cpp, llama.cpp, OpenAI Whisper, Qwen3, Silero VAD and Qt; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
