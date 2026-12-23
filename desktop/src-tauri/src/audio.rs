@@ -30,6 +30,8 @@ struct Session {
 
 static LIVE: Mutex<Option<Session>> = Mutex::new(None);
 
+/// Returns deduplicated, non-empty names of available audio input devices.
+/// On macOS, returns an empty list until microphone permission is granted.
 pub fn list_input_devices() -> Vec<String> {
     #[cfg(target_os = "macos")]
     if !crate::mac::can_hear() {
