@@ -330,12 +330,12 @@ fn request_permission(kind: String) {
 }
 
 #[tauri::command]
-async fn paste_text(text: String, restore_clipboard: Option<bool>) -> Result<()> {
+async fn paste_text(text: String, restore_clipboard: Option<bool>) -> Result<hotkeys::PasteOutcome> {
     tauri::async_runtime::spawn_blocking(move || {
         hotkeys::paste_text_at_cursor(&text, restore_clipboard.unwrap_or(true))
     })
     .await
-    .map_err(err)?
+    .map_err(err)
 }
 
 const HOTKEY: &str = "CommandOrControl+Shift+J";
@@ -504,6 +504,7 @@ fn main() {
                             let _ = app.emit_to("main", "dock-action", "move");
                         }
                         "quit" => {
+                            audio::restore_mute();
                             servers::stop_all();
                             app.exit(0);
                         }
@@ -579,7 +580,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Unable to start WhisperLM Preview")
         .run(|_app, event| match event {
-            tauri::RunEvent::Exit => servers::stop_all(),
+            tauri::RunEvent::Exit => {
+                audio::restore_mute();
+                servers::stop_all();
+            }
             // Clicking the icon in the Dock brings the closed window back.
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => show_main(_app),

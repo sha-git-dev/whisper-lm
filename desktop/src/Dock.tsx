@@ -85,6 +85,7 @@ export function Dock() {
   const isIdle = status === "idle";
   const isListening = status === "recording";
   const isBusy = status === "busy";
+  const isCopyPrompt = status === "copy_prompt";
   const isText =
     status === "done" ||
     status === "error" ||
@@ -241,6 +242,8 @@ export function Dock() {
     e.stopPropagation();
     if (d.part === "rec") {
       dockAction("meeting");
+    } else if (isCopyPrompt) {
+      dockAction("copy_last");
     } else if (status === "review" || status === "error" || status === "setup" || status === "loading") {
       dockAction("open");
     } else if (isListening && state.meetingActive) {
@@ -260,15 +263,17 @@ export function Dock() {
     state.message ||
     (status === "done"
       ? "Done"
-      : status === "review"
-        ? "Review clip"
-        : status === "setup"
-          ? "Set up model"
-          : status === "loading"
-            ? "Warming GPU…"
-            : status === "error"
-              ? "Something went wrong"
-              : "");
+      : status === "copy_prompt"
+        ? "Not pasted — copy?"
+        : status === "review"
+          ? "Review clip"
+          : status === "setup"
+            ? "Set up model"
+            : status === "loading"
+              ? "Warming GPU…"
+              : status === "error"
+                ? "Something went wrong"
+                : "");
 
   const tipPlain =
     hoverPart === "rec"
@@ -335,14 +340,14 @@ export function Dock() {
           onPointerUp={onPointerUp}
         >
           <div
-            className={`pill-shell pill-capsule state-${status} ${isText ? "text-mode" : ""}`}
-            role="button"
+            className={`pill-shell pill-capsule state-${status} ${isText ? "text-mode" : ""} ${isCopyPrompt ? "prompt-mode" : ""}`}
+            role={isCopyPrompt ? "status" : "button"}
             aria-label={
               isListening
                 ? "Stop recording"
                 : isBusy
                   ? "Processing speech"
-                  : isText
+                  : isCopyPrompt || isText
                     ? statusMessage
                     : "WhisperLM floating dock"
             }
@@ -397,6 +402,37 @@ export function Dock() {
               <span className={`pill-text ${status === "error" ? "err" : ""}`}>
                 {statusMessage}
               </span>
+            )}
+
+            {isCopyPrompt && (
+              <div className="pill-prompt">
+                <span className="pill-text">{statusMessage}</span>
+                <button
+                  type="button"
+                  className="pill-copy-btn"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    dockAction("copy_last");
+                  }}
+                >
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  className="pill-dismiss-btn"
+                  aria-label="Dismiss"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    dockAction("dismiss_copy");
+                  }}
+                >
+                  ×
+                </button>
+              </div>
             )}
           </div>
 

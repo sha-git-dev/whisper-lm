@@ -44,7 +44,7 @@ struct DockMeta {
     origin: (i32, i32),
     scale: f64,
     custom_pos: Option<(i32, i32)>,
-    last_monitor_origin: Option<(i32, i32)>,
+    last_work_area: Option<(i32, i32, u32, u32)>,
     interactive: bool,
 }
 
@@ -60,7 +60,7 @@ impl Default for DockMeta {
             origin: (0, 0),
             scale: 1.0,
             custom_pos: None,
-            last_monitor_origin: None,
+            last_work_area: None,
             interactive: false,
         }
     }
@@ -115,6 +115,12 @@ fn interactive_rect(right: bool, status: &str, hovered: bool) -> (f64, f64, f64,
         } else {
             (ax - 56.0, ay - 24.0, ax + 56.0, ay + 24.0)
         }
+    } else if status == "copy_prompt" {
+        if right {
+            (ax - 256.0, ay - 24.0, ax + 24.0, ay + 24.0)
+        } else {
+            (ax - 144.0, ay - 24.0, ax + 144.0, ay + 24.0)
+        }
     } else {
         // Horizontal status text pill ("Done", "Review clip", etc.)
         if right {
@@ -142,23 +148,85 @@ fn geometry(origin: (i32, i32), size: (u32, u32), scale: f64, right: bool) -> (i
     (x, y, w as u32, h as u32)
 }
 
+fn clamp_to_work_area(
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    area_origin: (i32, i32),
+    area_size: (u32, u32),
+) -> (i32, i32) {
+    let min_x = area_origin.0;
+    let min_y = area_origin.1;
+    let max_x = area_origin.0 + area_size.0 as i32 - w as i32;
+    let max_y = area_origin.1 + area_size.1 as i32 - h as i32;
+    let cx = if max_x >= min_x {
+        x.clamp(min_x, max_x)
+    } else {
+        min_x
+    };
+    let cy = if max_y >= min_y {
+        y.clamp(min_y, max_y)
+    } else {
+        min_y
+    };
+    (cx, cy)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn rects_overlap(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+    a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_taskbar_class(class_name: &str) -> bool {
+    matches!(class_name, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_transient_overlay_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "#32768"
+            | "tooltips_class32"
+            | "MultitaskingViewFrame"
+            | "Windows.UI.Core.CoreWindow"
+            | "XamlExplorerHostIslandWindow"
+    )
+}
+
 #[cfg(target_os = "windows")]
 mod win32_dock {
+    use super::{is_taskbar_class, is_transient_overlay_class, rects_overlap};
+
     const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOPMOST: isize = 0x0000_0008;
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
     /// Puts a window on the taskbar whatever its other flags say, so the bar must not have it.
     const WS_EX_APPWINDOW: isize = 0x0004_0000;
     const WS_EX_NOACTIVATE: isize = 0x0800_0000;
     const WS_EX_TRANSPARENT: isize = 0x0000_0020;
     const HWND_TOPMOST: isize = -1;
+    const GW_HWNDPREV: u32 = 3;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_SHOWWINDOW: u32 = 0x0040;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
     const SW_SHOWNOACTIVATE: i32 = 4;
 
     #[repr(C)]
     struct Point {
         x: i32,
         y: i32,
+    }
+
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
     }
 
     #[link(name = "user32")]
@@ -176,6 +244,11 @@ mod win32_dock {
         ) -> i32;
         fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
         fn GetCursorPos(pt: *mut Point) -> i32;
+        fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+        fn GetClassNameW(hwnd: isize, class_name: *mut u16, max_count: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
     }
 
     pub fn cursor_pos() -> Option<(i32, i32)> {
@@ -184,6 +257,97 @@ mod win32_dock {
             Some((pt.x, pt.y))
         } else {
             None
+        }
+    }
+
+    unsafe fn window_class(hwnd: isize) -> String {
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        }
+    }
+
+    unsafe fn is_obscured_or_not_topmost(handle: isize) -> bool {
+        if IsWindowVisible(handle) == 0 {
+            return true;
+        }
+        let ex = GetWindowLongPtrW(handle, GWL_EXSTYLE);
+        if (ex & WS_EX_TOPMOST) == 0 {
+            return true;
+        }
+        let mut dock_rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(handle, &mut dock_rect) == 0 {
+            return false;
+        }
+        let drect = (
+            dock_rect.left,
+            dock_rect.top,
+            dock_rect.right,
+            dock_rect.bottom,
+        );
+        let own_pid = std::process::id();
+        let mut cur = GetWindow(handle, GW_HWNDPREV);
+        while cur != 0 {
+            if IsWindowVisible(cur) != 0 {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(cur, &mut pid);
+                if pid != own_pid {
+                    let cls = window_class(cur);
+                    if !is_transient_overlay_class(&cls) {
+                        if is_taskbar_class(&cls) {
+                            return true;
+                        }
+                        let cur_ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
+                        if (cur_ex & WS_EX_TOPMOST) != 0 {
+                            let mut r = Rect {
+                                left: 0,
+                                top: 0,
+                                right: 0,
+                                bottom: 0,
+                            };
+                            if GetWindowRect(cur, &mut r) != 0
+                                && rects_overlap(drect, (r.left, r.top, r.right, r.bottom))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            cur = GetWindow(cur, GW_HWNDPREV);
+        }
+        false
+    }
+
+    /// Re-raises the dock above the Windows taskbar and any overlapping topmost bar without stealing focus.
+    pub fn ensure_topmost(win: &tauri::WebviewWindow) {
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                let handle = hwnd.0 as isize;
+                if !is_obscured_or_not_topmost(handle) {
+                    return;
+                }
+                if IsWindowVisible(handle) == 0 {
+                    ShowWindow(handle, SW_SHOWNOACTIVATE);
+                }
+                SetWindowPos(
+                    handle,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                );
+            }
         }
     }
 
@@ -246,6 +410,7 @@ fn start_cursor_watcher(app: AppHandle) {
     }
     std::thread::spawn(move || {
         let mut last_screen_check = Instant::now();
+        let mut last_z_check = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(28));
             let snap = match meta().lock() {
@@ -275,7 +440,13 @@ fn start_cursor_watcher(app: AppHandle) {
                 }
             }
 
-            // Follow active monitor every ~450 ms (just like FlowPillWidget._follow_active_screen)
+            // Keep the floating dock above the Windows taskbar and any overlapping topmost bar.
+            if !snap.dragging && last_z_check.elapsed() >= Duration::from_millis(250) {
+                last_z_check = Instant::now();
+                win32_dock::ensure_topmost(&dock);
+            }
+
+            // Follow active monitor and work-area changes every ~450 ms (taskbar resize/auto-hide/DPI).
             if !snap.dragging
                 && !snap.hovered
                 && snap.custom_pos.is_none()
@@ -284,11 +455,16 @@ fn start_cursor_watcher(app: AppHandle) {
                 last_screen_check = Instant::now();
                 if let Ok(Some(mon)) = dock.monitor_from_point(cx as f64, cy as f64) {
                     let area = mon.work_area();
-                    let mon_origin = (area.position.x, area.position.y);
-                    if snap.last_monitor_origin != Some(mon_origin) {
-                        let scale = mon.scale_factor();
+                    let scale = mon.scale_factor();
+                    let work_rect = (
+                        area.position.x,
+                        area.position.y,
+                        area.size.width,
+                        area.size.height,
+                    );
+                    if snap.last_work_area != Some(work_rect) || (snap.scale - scale).abs() > 0.001 {
                         let (x, y, w, h) = geometry(
-                            mon_origin,
+                            (area.position.x, area.position.y),
                             (area.size.width, area.size.height),
                             scale,
                             right,
@@ -299,7 +475,7 @@ fn start_cursor_watcher(app: AppHandle) {
                         if let Ok(mut g) = meta().lock() {
                             g.origin = (x, y);
                             g.scale = scale;
-                            g.last_monitor_origin = Some(mon_origin);
+                            g.last_work_area = Some(work_rect);
                         }
                     }
                 }
@@ -462,7 +638,12 @@ fn start_cursor_watcher(app: AppHandle) {
                     if let Ok(mut g) = meta().lock() {
                         g.origin = (x, y);
                         g.scale = scale;
-                        g.last_monitor_origin = Some((area.position.x, area.position.y));
+                        g.last_work_area = Some((
+                            area.position.x,
+                            area.position.y,
+                            area.size.width,
+                            area.size.height,
+                        ));
                     }
                 }
             }
@@ -555,14 +736,28 @@ pub fn configure_dock(app: AppHandle, position: String) -> Result<()> {
         if g.position != position {
             g.custom_pos = None;
         } else if let Some((cx, cy)) = g.custom_pos {
-            x = cx;
-            y = cy;
+            let (clamped_x, clamped_y) = clamp_to_work_area(
+                cx,
+                cy,
+                w,
+                h,
+                (area.position.x, area.position.y),
+                (area.size.width, area.size.height),
+            );
+            x = clamped_x;
+            y = clamped_y;
+            g.custom_pos = Some((x, y));
         }
         g.position = position;
         g.visible = true;
         g.origin = (x, y);
         g.scale = scale;
-        g.last_monitor_origin = Some((area.position.x, area.position.y));
+        g.last_work_area = Some((
+            area.position.x,
+            area.position.y,
+            area.size.width,
+            area.size.height,
+        ));
         g.interactive = false;
     }
 
@@ -597,6 +792,7 @@ pub fn dock_hover(app: AppHandle, hovered: bool) -> Result<()> {
             #[cfg(target_os = "windows")]
             if let Some(dock) = app.get_webview_window("dock") {
                 win32_dock::set_click_through(&dock, false);
+                win32_dock::ensure_topmost(&dock);
             }
         }
     }
@@ -619,8 +815,24 @@ pub fn dock_drag(app: AppHandle, dx: f64, dy: f64, dragging: bool) -> Result<()>
             scale = g.scale;
         }
         if dragging && (dx.abs() > 0.0 || dy.abs() > 0.0) {
-            let x = g.origin.0 + (dx * g.scale).round() as i32;
-            let y = g.origin.1 + (dy * g.scale).round() as i32;
+            let mut x = g.origin.0 + (dx * g.scale).round() as i32;
+            let mut y = g.origin.1 + (dy * g.scale).round() as i32;
+            let (cw, ch) = canvas_size(g.position == "right");
+            let w = (cw * g.scale).round() as u32;
+            let h = (ch * g.scale).round() as u32;
+            let center_x = x as f64 + w as f64 / 2.0;
+            let center_y = y as f64 + h as f64 / 2.0;
+            if let Ok(Some(mon)) = dock.monitor_from_point(center_x, center_y) {
+                let area = mon.work_area();
+                (x, y) = clamp_to_work_area(
+                    x,
+                    y,
+                    w,
+                    h,
+                    (area.position.x, area.position.y),
+                    (area.size.width, area.size.height),
+                );
+            }
             g.origin = (x, y);
             g.custom_pos = Some((x, y));
             next_pos = Some((x, y));
@@ -633,6 +845,10 @@ pub fn dock_drag(app: AppHandle, dx: f64, dy: f64, dragging: bool) -> Result<()>
         #[cfg(not(target_os = "macos"))]
         dock.set_position(PhysicalPosition::new(x, y))
             .map_err(err)?;
+    }
+    #[cfg(target_os = "windows")]
+    if !dragging {
+        win32_dock::ensure_topmost(&dock);
     }
     Ok(())
 }
@@ -734,7 +950,7 @@ pub fn dock_action(app: AppHandle, action: String) -> Result<()> {
             main.unminimize().map_err(err)?;
             main.set_focus().map_err(err)
         }
-        "dictate" | "meeting" | "ready" | "move" | "hide" => {
+        "dictate" | "meeting" | "ready" | "move" | "hide" | "copy_last" | "dismiss_copy" => {
             app.emit_to("main", "dock-action", action).map_err(err)
         }
         _ => Err("Unknown dock command".into()),
@@ -751,10 +967,20 @@ pub fn dock_status(app: AppHandle, status: String) -> Result<()> {
 
 #[tauri::command]
 pub fn dock_state(app: AppHandle, state: DockState) -> Result<()> {
+    let mut became_active = false;
     if let Ok(mut g) = meta().lock() {
+        became_active = g.visible && g.position != "off" && g.status != state.status;
         g.status = state.status.clone();
         g.meeting_active = state.meeting_active;
     }
+    #[cfg(target_os = "windows")]
+    if became_active {
+        if let Some(dock) = app.get_webview_window("dock") {
+            win32_dock::ensure_topmost(&dock);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = became_active;
     #[cfg(target_os = "linux")]
     shape(&app);
     app.emit_to("dock", "dock-state", state).map_err(err)
@@ -762,6 +988,7 @@ pub fn dock_state(app: AppHandle, state: DockState) -> Result<()> {
 
 #[tauri::command]
 pub fn quit_preview(app: AppHandle) {
+    crate::audio::restore_mute();
     crate::servers::stop_all();
     app.exit(0);
 }
@@ -799,5 +1026,47 @@ mod tests {
         let (hx0, hy0, hx1, hy1) = interactive_rect(false, "idle", true);
         assert!((ix1 - ix0) < (hx1 - hx0));
         assert!((iy1 - iy0) < (hy1 - hy0));
+    }
+
+    #[test]
+    fn copy_prompt_hit_zone_fits_canvas() {
+        for right in [false, true] {
+            let (cw, ch) = canvas_size(right);
+            let (x0, y0, x1, y1) = interactive_rect(right, "copy_prompt", false);
+            assert!(x0 >= 0.0 && y0 >= 0.0 && x1 <= cw && y1 <= ch);
+            assert!(x1 - x0 >= 250.0);
+        }
+    }
+
+    #[test]
+    fn clamp_keeps_dock_above_taskbar_and_on_screen() {
+        // Primary 2560x1440 with 48px bottom taskbar -> work area height 1392.
+        assert_eq!(
+            clamp_to_work_area(1130, 1340, 300, 104, (0, 0), (2560, 1392)),
+            (1130, 1288)
+        );
+        // Dragged slightly higher stays where placed.
+        assert_eq!(
+            clamp_to_work_area(3140, 1233, 300, 104, (2560, -479), (1080, 1872)),
+            (3140, 1233)
+        );
+        // Dragged off left/top edges snaps back inside work area.
+        assert_eq!(
+            clamp_to_work_area(2400, -600, 300, 104, (2560, -479), (1080, 1872)),
+            (2560, -479)
+        );
+    }
+
+    #[test]
+    fn overlay_and_taskbar_classification() {
+        assert!(rects_overlap((1130, 1288, 1430, 1392), (949, 1347, 1611, 1448)));
+        assert!(!rects_overlap((3140, 1233, 3440, 1337), (2801, 1348, 3463, 1449)));
+        assert!(is_taskbar_class("Shell_TrayWnd"));
+        assert!(is_taskbar_class("Shell_SecondaryTrayWnd"));
+        assert!(!is_taskbar_class("GPUI::Window"));
+        assert!(is_transient_overlay_class("#32768"));
+        assert!(is_transient_overlay_class("XamlExplorerHostIslandWindow"));
+        assert!(!is_transient_overlay_class("GPUI::Window"));
+        assert!(!is_transient_overlay_class("rustyfiles.DockBackdropLayered"));
     }
 }

@@ -1,56 +1,197 @@
 use crate::{err, Result};
 #[cfg(target_os = "windows")]
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+use serde::Serialize;
 use std::{thread, time::Duration};
 use tauri::{AppHandle, Emitter};
 
-pub fn paste_text_at_cursor(text: &str, restore_clipboard: bool) -> Result<()> {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasteOutcome {
+    pub status: &'static str, // "pasted" | "not_pasted" | "clipboard"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl PasteOutcome {
+    fn pasted() -> Self {
+        Self {
+            status: "pasted",
+            message: None,
+        }
+    }
+
+    fn not_pasted(reason: impl Into<String>) -> Self {
+        Self {
+            status: "not_pasted",
+            message: Some(reason.into()),
+        }
+    }
+
+    fn clipboard(reason: impl Into<String>) -> Self {
+        Self {
+            status: "clipboard",
+            message: Some(reason.into()),
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusState {
+    Editable,
+    NotEditable,
+    Unknown,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_editable_window_class(class_name: &str) -> bool {
+    let trimmed = class_name.trim();
+    matches!(
+        trimmed,
+        "Edit"
+            | "Scintilla"
+            | "TEdit"
+            | "TRichEdit"
+            | "TMemo"
+            | "ConsoleWindowClass"
+            | "CASCADIA_HOSTING_WINDOW_CLASS"
+            | "mintty"
+            | "PuTTY"
+            | "VirtualConsoleClass"
+    ) || trimmed.starts_with("RichEdit")
+        || trimmed.starts_with("RICHEDIT")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn classify_uia_element(
+    control_type_id: i32,
+    is_enabled: bool,
+    value_is_read_only: Option<bool>,
+    has_text_edit: bool,
+) -> FocusState {
+    if !is_enabled {
+        return FocusState::NotEditable;
+    }
+    const UIA_COMBOBOX: i32 = 50003;
+    const UIA_EDIT: i32 = 50004;
+    const UIA_DOCUMENT: i32 = 50030;
+    const UIA_SLIDER: i32 = 50015;
+    const UIA_SPINNER: i32 = 50016;
+    const UIA_SCROLLBAR: i32 = 50014;
+    const UIA_PROGRESSBAR: i32 = 50012;
+    const UIA_RADIOBUTTON: i32 = 50013;
+    const UIA_CHECKBOX: i32 = 50002;
+    const UIA_BUTTON: i32 = 50000;
+    const UIA_LISTITEM: i32 = 50007;
+    const UIA_MENUITEM: i32 = 50011;
+    const UIA_TABITEM: i32 = 50019;
+    const UIA_TREEITEM: i32 = 50024;
+    const UIA_WINDOW: i32 = 50032;
+    const UIA_IMAGE: i32 = 50006;
+    const UIA_TITLEBAR: i32 = 50037;
+    const UIA_STATUSBAR: i32 = 50017;
+
+    if value_is_read_only == Some(true) {
+        return FocusState::NotEditable;
+    }
+
+    match control_type_id {
+        UIA_EDIT => FocusState::Editable,
+        UIA_COMBOBOX => {
+            if value_is_read_only == Some(false) || has_text_edit {
+                FocusState::Editable
+            } else {
+                FocusState::NotEditable
+            }
+        }
+        UIA_DOCUMENT => {
+            // Browsers expose empty page backgrounds as Document without editable Value/TextEdit patterns.
+            if value_is_read_only == Some(false) || has_text_edit {
+                FocusState::Editable
+            } else {
+                FocusState::NotEditable
+            }
+        }
+        UIA_SLIDER | UIA_SPINNER | UIA_SCROLLBAR | UIA_PROGRESSBAR | UIA_RADIOBUTTON
+        | UIA_CHECKBOX | UIA_BUTTON | UIA_LISTITEM | UIA_MENUITEM | UIA_TABITEM | UIA_TREEITEM
+        | UIA_WINDOW | UIA_IMAGE | UIA_TITLEBAR | UIA_STATUSBAR => FocusState::NotEditable,
+        _ => {
+            if has_text_edit || value_is_read_only == Some(false) {
+                FocusState::Editable
+            } else {
+                FocusState::NotEditable
+            }
+        }
+    }
+}
+
+pub fn paste_text_at_cursor(text: &str, restore_clipboard: bool) -> PasteOutcome {
     if text.is_empty() {
-        return Ok(());
+        return PasteOutcome::pasted();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if win32::focused_field_state() == FocusState::NotEditable {
+            return PasteOutcome::not_pasted("No text field selected");
+        }
     }
     #[cfg(target_os = "linux")]
     {
         let previous = restore_clipboard.then(crate::linux::copied).flatten();
-        crate::linux::copy(text)?;
+        if let Err(e) = crate::linux::copy(text) {
+            return PasteOutcome::not_pasted(e);
+        }
         thread::sleep(Duration::from_millis(35));
-        crate::linux::press_paste()?;
+        if let Err(e) = crate::linux::press_paste() {
+            return PasteOutcome::clipboard(e);
+        }
         if let Some(prev) = previous {
             thread::sleep(Duration::from_millis(450));
             let _ = crate::linux::copy(&prev);
         }
-        Ok(())
+        PasteOutcome::pasted()
     }
     #[cfg(not(target_os = "linux"))]
     paste_with_clipboard(text, restore_clipboard)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn paste_with_clipboard(text: &str, restore_clipboard: bool) -> Result<()> {
-    let mut clipboard = arboard::Clipboard::new().map_err(err)?;
+fn paste_with_clipboard(text: &str, restore_clipboard: bool) -> PasteOutcome {
+    let mut clipboard = match arboard::Clipboard::new().map_err(err) {
+        Ok(c) => c,
+        Err(e) => return PasteOutcome::not_pasted(e),
+    };
     let previous = if restore_clipboard {
         clipboard.get_text().ok()
     } else {
         None
     };
-    clipboard.set_text(text.to_owned()).map_err(err)?;
+    if let Err(e) = clipboard.set_text(text.to_owned()).map_err(err) {
+        return PasteOutcome::not_pasted(e);
+    }
     thread::sleep(Duration::from_millis(35));
 
     #[cfg(target_os = "macos")]
     {
         if !crate::mac::can_type() {
             crate::mac::request("accessibility");
-            return Err("Your text is copied: press Command + V to paste it. To let WhisperLM paste by itself, turn it on in System Settings > Privacy & Security > Accessibility.".into());
+            return PasteOutcome::clipboard("Your text is copied: press Command + V to paste it. To let WhisperLM paste by itself, turn it on in System Settings > Privacy & Security > Accessibility.");
         }
-        crate::mac::press_paste()?;
+        if let Err(e) = crate::mac::press_paste() {
+            return PasteOutcome::clipboard(e);
+        }
     }
     #[cfg(not(target_os = "macos"))]
-    press_paste()?;
+    if let Err(e) = press_paste() {
+        return PasteOutcome::clipboard(e);
+    }
 
     if let Some(prev) = previous {
         thread::sleep(Duration::from_millis(if cfg!(target_os = "macos") { 450 } else { 240 }));
         let _ = clipboard.set_text(prev);
     }
-    Ok(())
+    PasteOutcome::pasted()
 }
 
 #[cfg(target_os = "windows")]
@@ -188,6 +329,99 @@ mod win32 {
                     dw_extra_info: 0,
                 },
             },
+        }
+    }
+
+    pub fn focused_field_state() -> FocusState {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_MULTITHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_TextEditPatternId,
+            UIA_ValuePatternId,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+            GUITHREADINFO,
+        };
+
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return FocusState::NotEditable;
+            }
+            let mut pid = 0u32;
+            let tid = GetWindowThreadProcessId(fg, Some(&mut pid));
+            if pid != 0 && pid == std::process::id() {
+                return FocusState::NotEditable;
+            }
+
+            let mut focus_hwnd = fg;
+            if tid != 0 {
+                let mut gui = GUITHREADINFO {
+                    cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetGUIThreadInfo(tid, &mut gui).is_ok() {
+                    if !gui.hwndCaret.0.is_null() {
+                        return FocusState::Editable;
+                    }
+                    if !gui.hwndFocus.0.is_null() {
+                        focus_hwnd = gui.hwndFocus;
+                    }
+                }
+            }
+
+            let mut cls_buf = [0u16; 128];
+            let cls_len = GetClassNameW(focus_hwnd, &mut cls_buf);
+            if cls_len > 0 {
+                let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+                if is_editable_window_class(&cls) {
+                    return FocusState::Editable;
+                }
+            }
+
+            // Initialize COM on this worker thread (tolerate an existing STA apartment).
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let _com_guard = ComGuard(hr.is_ok());
+            if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+                return FocusState::Unknown;
+            }
+
+            let automation: IUIAutomation =
+                match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+                    Ok(a) => a,
+                    Err(_) => return FocusState::Unknown,
+                };
+            let el = match automation.GetFocusedElement() {
+                Ok(e) => e,
+                Err(_) => return FocusState::Unknown,
+            };
+            let control_type = match el.CurrentControlType() {
+                Ok(ct) => ct.0,
+                Err(_) => return FocusState::Unknown,
+            };
+            let is_enabled = el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
+            let value_is_read_only = el
+                .GetCurrentPattern(UIA_ValuePatternId)
+                .ok()
+                .and_then(|unk| unk.cast::<IUIAutomationValuePattern>().ok())
+                .and_then(|vp| vp.CurrentIsReadOnly().ok().map(|b| b.as_bool()));
+            let has_text_edit = el.GetCurrentPattern(UIA_TextEditPatternId).is_ok();
+
+            classify_uia_element(control_type, is_enabled, value_is_read_only, has_text_edit)
         }
     }
 
@@ -575,6 +809,42 @@ mod win32 {
             held.insert(0xA0);
             held.insert(b'J' as u32);
             assert!(spec.matches_press(&held, b'J' as u32));
+        }
+
+        #[test]
+        fn classifies_editable_and_non_editable_controls() {
+            assert_eq!(classify_uia_element(50004, true, Some(false), true), FocusState::Editable);
+            assert_eq!(classify_uia_element(50004, true, None, false), FocusState::Editable);
+            assert_eq!(classify_uia_element(50004, true, Some(true), false), FocusState::NotEditable);
+            assert_eq!(classify_uia_element(50004, false, Some(false), true), FocusState::NotEditable);
+            // Browser background Document (no ValuePattern write / no TextEditPattern) vs editable Document.
+            assert_eq!(classify_uia_element(50030, true, None, false), FocusState::NotEditable);
+            assert_eq!(classify_uia_element(50030, true, Some(true), false), FocusState::NotEditable);
+            assert_eq!(classify_uia_element(50030, true, Some(false), false), FocusState::Editable);
+            assert_eq!(classify_uia_element(50030, true, None, true), FocusState::Editable);
+            // ComboBox: editable vs dropdown-only.
+            assert_eq!(classify_uia_element(50003, true, Some(false), false), FocusState::Editable);
+            assert_eq!(classify_uia_element(50003, true, Some(true), false), FocusState::NotEditable);
+            assert_eq!(classify_uia_element(50003, true, None, false), FocusState::NotEditable);
+            // Non-text controls (e.g. Blender window, button, slider, desktop pane).
+            assert_eq!(classify_uia_element(50032, true, None, false), FocusState::NotEditable);
+            assert_eq!(classify_uia_element(50000, true, None, false), FocusState::NotEditable);
+            assert_eq!(classify_uia_element(50015, true, Some(false), false), FocusState::NotEditable);
+            assert_eq!(classify_uia_element(50033, true, None, false), FocusState::NotEditable);
+            // Custom contenteditable element exposing TextEditPattern.
+            assert_eq!(classify_uia_element(50025, true, None, true), FocusState::Editable);
+        }
+
+        #[test]
+        fn recognizes_known_text_and_terminal_classes() {
+            assert!(is_editable_window_class("Edit"));
+            assert!(is_editable_window_class("RichEditD2DPT"));
+            assert!(is_editable_window_class("RICHEDIT50W"));
+            assert!(is_editable_window_class("CASCADIA_HOSTING_WINDOW_CLASS"));
+            assert!(is_editable_window_class("ConsoleWindowClass"));
+            assert!(!is_editable_window_class("Chrome_WidgetWin_1"));
+            assert!(!is_editable_window_class("GHOST_WindowClass"));
+            assert!(!is_editable_window_class("Progman"));
         }
     }
 }

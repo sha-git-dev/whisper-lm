@@ -325,6 +325,210 @@ fn finish_screen_capture(mut proc: ScreenProcess) -> Option<PathBuf> {
         .then_some(proc.path)
 }
 
+#[cfg(target_os = "windows")]
+mod output_mute {
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eConsole, eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_MULTITHREADED,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    fn init_com() -> Option<ComGuard> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Some(ComGuard(true))
+        } else if hr == RPC_E_CHANGED_MODE {
+            Some(ComGuard(false))
+        } else {
+            None
+        }
+    }
+
+    unsafe fn device_id(dev: &IMMDevice) -> Option<String> {
+        let raw: PWSTR = dev.GetId().ok()?;
+        let s = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        s
+    }
+
+    /// Mutes default render endpoints (eConsole & eMultimedia) that are not already muted.
+    /// Returns the IDs of devices that we actually muted so restore never unmutes a user-muted device.
+    fn mute_default_outputs() -> Vec<String> {
+        let Some(_com) = init_com() else {
+            return Vec::new();
+        };
+        let mut muted_ids = Vec::new();
+        unsafe {
+            let Ok(enumerator): std::result::Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return muted_ids;
+            };
+            for role in [eConsole, eMultimedia] {
+                let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eRender, role) else {
+                    continue;
+                };
+                let Some(id) = device_id(&dev) else {
+                    continue;
+                };
+                if muted_ids.contains(&id) {
+                    continue;
+                }
+                let Ok(vol): std::result::Result<IAudioEndpointVolume, _> =
+                    dev.Activate(CLSCTX_ALL, None)
+                else {
+                    continue;
+                };
+                if vol.GetMute().map(|b| b.as_bool()).unwrap_or(true) {
+                    // Already muted by the user — leave it alone.
+                    continue;
+                }
+                if vol.SetMute(true, std::ptr::null()).is_ok() {
+                    muted_ids.push(id);
+                }
+            }
+        }
+        muted_ids
+    }
+
+    fn unmute_devices(ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let Some(_com) = init_com() else {
+            return;
+        };
+        unsafe {
+            let Ok(enumerator): std::result::Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return;
+            };
+            for id in ids {
+                let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+                let Ok(dev) = enumerator.GetDevice(PCWSTR(wide.as_ptr())) else {
+                    continue;
+                };
+                let Ok(vol): std::result::Result<IAudioEndpointVolume, _> =
+                    dev.Activate(CLSCTX_ALL, None)
+                else {
+                    continue;
+                };
+                if vol.GetMute().map(|b| b.as_bool()).unwrap_or(false) {
+                    let _ = vol.SetMute(false, std::ptr::null());
+                }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Inner {
+        cancelled: bool,
+        muted_ids: Vec<String>,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct Handle(Arc<Mutex<Inner>>);
+
+    impl Handle {
+        pub fn restore(&self) {
+            let ids = {
+                let Ok(mut g) = self.0.lock() else {
+                    return;
+                };
+                g.cancelled = true;
+                std::mem::take(&mut g.muted_ids)
+            };
+            unmute_devices(&ids);
+        }
+    }
+
+    static ACTIVE: OnceLock<Mutex<Option<Handle>>> = OnceLock::new();
+    fn active() -> &'static Mutex<Option<Handle>> {
+        ACTIVE.get_or_init(|| Mutex::new(None))
+    }
+
+    pub fn begin(delay_ms: u64) -> Handle {
+        restore_active();
+        let handle = Handle::default();
+        if let Ok(mut g) = active().lock() {
+            *g = Some(handle.clone());
+        }
+        if delay_ms == 0 {
+            let ids = mute_default_outputs();
+            if let Ok(mut g) = handle.0.lock() {
+                if g.cancelled {
+                    drop(g);
+                    unmute_devices(&ids);
+                } else {
+                    g.muted_ids = ids;
+                }
+            }
+        } else {
+            let h = handle.clone();
+            std::thread::spawn(move || {
+                let mut left = delay_ms;
+                while left > 0 {
+                    let step = left.min(20);
+                    std::thread::sleep(Duration::from_millis(step));
+                    left -= step;
+                    if h.0.lock().map(|g| g.cancelled).unwrap_or(true) {
+                        return;
+                    }
+                }
+                let ids = mute_default_outputs();
+                if let Ok(mut g) = h.0.lock() {
+                    if g.cancelled {
+                        drop(g);
+                        unmute_devices(&ids);
+                    } else {
+                        g.muted_ids = ids;
+                    }
+                }
+            });
+        }
+        handle
+    }
+
+    pub fn restore_active() {
+        let h = active().lock().ok().and_then(|mut g| g.take());
+        if let Some(h) = h {
+            h.restore();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct MuteGuard(output_mute::Handle);
+
+#[cfg(target_os = "windows")]
+impl Drop for MuteGuard {
+    fn drop(&mut self) {
+        self.0.restore();
+    }
+}
+
+pub fn restore_mute() {
+    #[cfg(target_os = "windows")]
+    output_mute::restore_active();
+}
+
 // CoreAudio streams must remain on their owner thread.
 fn capture(
     app: AppHandle,
@@ -332,6 +536,8 @@ fn capture(
     include_system: bool,
     record_screen: bool,
     screen_target: Option<crate::capture::CaptureTarget>,
+    mute_background: bool,
+    mute_delay_ms: u64,
     stop: mpsc::Receiver<()>,
     started: mpsc::Sender<()>,
 ) -> Result<CaptureOutput> {
@@ -378,8 +584,23 @@ fn capture(
         None
     };
 
+    let should_mute = mute_background && !include_system;
+    #[cfg(target_os = "windows")]
+    let mut _mute_guard: Option<MuteGuard> = if should_mute && mute_delay_ms == 0 {
+        Some(MuteGuard(output_mute::begin(0)))
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "windows"))]
+    let _ = (should_mute, mute_delay_ms);
+
     crate::indicator(&app, true);
     started.send(()).map_err(err)?;
+
+    #[cfg(target_os = "windows")]
+    if should_mute && mute_delay_ms > 0 {
+        _mute_guard = Some(MuteGuard(output_mute::begin(mute_delay_ms.min(500))));
+    }
 
     let mut converter = Converter::new(rate)?;
     let mut frames = 0;
@@ -434,6 +655,8 @@ pub async fn start(
     include_system: Option<bool>,
     record_screen: Option<bool>,
     screen_target: Option<crate::capture::CaptureTarget>,
+    mute_background: Option<bool>,
+    mute_delay_ms: Option<u64>,
 ) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
         start_worker(
@@ -442,6 +665,8 @@ pub async fn start(
             include_system.unwrap_or(false),
             record_screen.unwrap_or(false),
             screen_target,
+            mute_background.unwrap_or(false),
+            mute_delay_ms.unwrap_or(0),
         )
     })
     .await
@@ -454,6 +679,8 @@ fn start_worker(
     include_system: bool,
     record_screen: bool,
     screen_target: Option<crate::capture::CaptureTarget>,
+    mute_background: bool,
+    mute_delay_ms: u64,
 ) -> Result<()> {
     let mut live = LIVE.lock().map_err(err)?;
     if live.is_some() {
@@ -472,6 +699,8 @@ fn start_worker(
             include_system,
             record_screen,
             screen_target,
+            mute_background,
+            mute_delay_ms,
             rx,
             tx,
         );
@@ -490,6 +719,7 @@ fn start_worker(
 }
 
 pub fn stop() -> Result<CaptureOutput> {
+    restore_mute();
     let session = LIVE
         .lock()
         .map_err(err)?

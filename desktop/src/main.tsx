@@ -340,6 +340,7 @@ function App() {
   const [autoPaste, setAutoPaste] = useSaved("autoPaste", true);
   const [restoreClipboard, setRestoreClipboard] = useSaved("restoreClipboard", true);
   const [chimeEnabled, setChimeEnabled] = useSaved("chimeEnabled", true);
+  const [muteBackground, setMuteBackground] = useSaved("muteBackground", true);
   const [inputDevice, setInputDevice] = useSaved("inputDevice", "");
   const [captureSystemAudio, setCaptureSystemAudio] = useSaved("captureSystemAudio", true);
   const [recordScreen, setRecordScreen] = useSaved("recordScreen", false);
@@ -370,6 +371,8 @@ function App() {
   const [meetingTab, setMeetingTab] = useState<"transcript" | "summary" | "raw">("transcript");
   const [removeId, setRemoveId] = useState("");
   const [dockDoneFlash, setDockDoneFlash] = useState(false);
+  const [dockDoneLabel, setDockDoneLabel] = useState("");
+  const [copyPromptText, setCopyPromptText] = useState("");
   // What the floating bar says when a dictation fails or is slow.
   const [problem, setProblem] = useState("");
   const [slow, setSlow] = useState(false);
@@ -383,6 +386,8 @@ function App() {
   const autoRef = useRef(false);
   const meetingRef = useRef(false);
   const targetAppRef = useRef("");
+  const copyPromptRef = useRef("");
+  copyPromptRef.current = copyPromptText;
   const lockRef = useRef(false);
   const holdModeRef = useRef<"none" | "hold" | "tap_pending" | "toggle">("none");
   const holdStartRef = useRef(0);
@@ -545,13 +550,18 @@ function App() {
         ? "error"
       : pending
         ? "review"
-        : dockDoneFlash
-          ? "done"
-          : engineStatus?.whisperState === "starting"
-            ? "loading"
-            : !ready
-              ? "setup"
-              : "idle";
+        : copyPromptText
+          ? "copy_prompt"
+          : dockDoneFlash
+            ? "done"
+            : engineStatus?.whisperState === "starting"
+              ? "loading"
+              : !ready
+                ? "setup"
+                : "idle";
+
+  const effectiveDockPos =
+    dockPos === "off" && (copyPromptText || dockDoneFlash) ? "bottom" : dockPos;
 
   const dockMessage =
     dockStatus === "error"
@@ -562,11 +572,13 @@ function App() {
       ? "Starting GPU…"
       : dockStatus === "review"
         ? "Review clip"
-        : dockStatus === "done"
-          ? "Done"
-          : dockStatus === "setup"
-            ? "Set up model"
-            : "";
+        : dockStatus === "copy_prompt"
+          ? "Not pasted — copy?"
+          : dockStatus === "done"
+            ? dockDoneLabel || "Done"
+            : dockStatus === "setup"
+              ? "Set up model"
+              : "";
 
   const hotkeyHint = holdHotkey
     ? hotkeyPretty(holdHotkey, hw?.platform)
@@ -579,7 +591,7 @@ function App() {
       state: {
         status: dockStatus,
         theme,
-        position: dockPos,
+        position: effectiveDockPos,
         meetingActive: recordingMeeting,
         hotkeyLabel: hotkeyHint,
         message: dockMessage,
@@ -614,15 +626,15 @@ function App() {
   }, []);
 
   useEffect(() => {
-    invoke("configure_dock", { position: dockPos }).catch((e) =>
+    invoke("configure_dock", { position: effectiveDockPos }).catch((e) =>
       setError(String(e)),
     );
     dockSyncRef.current();
-  }, [dockPos]);
+  }, [effectiveDockPos]);
 
   useEffect(() => {
     dockSyncRef.current();
-  }, [dockStatus, theme, recordingMeeting, hotkeyHint]);
+  }, [dockStatus, dockMessage, theme, recordingMeeting, hotkeyHint]);
 
   useEffect(() => {
     if (!hw) return;
@@ -694,9 +706,18 @@ function App() {
 
   useEffect(() => {
     if (!dockDoneFlash) return;
-    const timer = setTimeout(() => setDockDoneFlash(false), 1200);
+    const timer = setTimeout(() => {
+      setDockDoneFlash(false);
+      setDockDoneLabel("");
+    }, 1200);
     return () => clearTimeout(timer);
   }, [dockDoneFlash]);
+
+  useEffect(() => {
+    if (!copyPromptText) return;
+    const timer = setTimeout(() => setCopyPromptText(""), 15000);
+    return () => clearTimeout(timer);
+  }, [copyPromptText]);
 
   useEffect(() => {
     if (!recording) return;
@@ -871,17 +892,41 @@ function App() {
       setMeetingTab("transcript");
     }
     await invoke("discard");
-    setDockDoneFlash(true);
 
     if (autoRef.current && !note.meeting && !cloud) {
       if (autoPaste && !document.hasFocus()) {
-        await invoke("paste_text", { text: finalText, restoreClipboard });
-        notify(`Pasted in ${elapsedSec}s`);
+        const res = await invoke<{ status?: string; message?: string } | undefined>(
+          "paste_text",
+          { text: finalText, restoreClipboard },
+        );
+        if (res?.status === "not_pasted") {
+          setDockDoneFlash(false);
+          setCopyPromptText(finalText);
+          notify("Not pasted — click Copy on the bar");
+        } else if (res?.status === "clipboard") {
+          setDockDoneLabel("Copied");
+          setDockDoneFlash(true);
+          notify(
+            res.message ||
+              `Copied — press ${mac ? "Command" : "Ctrl"} + V to paste`,
+          );
+        } else {
+          setDockDoneLabel("Done");
+          setDockDoneFlash(true);
+          notify(`Pasted in ${elapsedSec}s`);
+        }
       } else {
         copy(finalText);
+        setDockDoneLabel("Copied");
+        setDockDoneFlash(true);
       }
     } else if (!note.meeting) {
+      setDockDoneLabel("Done");
+      setDockDoneFlash(true);
       notify(`Transcribed in ${elapsedSec}s`);
+    } else {
+      setDockDoneLabel("Done");
+      setDockDoneFlash(true);
     }
     autoRef.current = false;
   }
@@ -895,8 +940,8 @@ function App() {
     run("Finishing recording", async () => {
       setRecording(false);
       setRecordingMeeting(false);
-      if (chimeEnabled) playChime("stop");
       const raw = await invoke<StagedInfo | number>("finish");
+      if (chimeEnabled) playChime("stop");
       const info: StagedInfo =
         typeof raw === "number" ? { seconds: raw, hasVideo: false } : raw;
       await convert(info);
@@ -941,8 +986,11 @@ function App() {
         includeSystem: asMeeting && captureSystemAudio,
         recordScreen: asMeeting && recordScreen && canFilm,
         screenTarget: chosenTarget,
+        muteBackground: !mac && !linux && muteBackground && !asMeeting,
+        muteDelayMs: chimeEnabled ? 140 : 0,
       });
       if (chimeEnabled) playChime("start");
+      setCopyPromptText("");
       setLevel(Array(42).fill(0));
       setElapsed(0);
       setRecordingMeeting(asMeeting);
@@ -1027,6 +1075,20 @@ function App() {
     } else if (action === "hide") {
       setDockPos("off");
       notify("Floating dock hidden (re-enable in Settings)");
+    } else if (action === "copy_last") {
+      const text = copyPromptRef.current.replace(/\u200e/g, "");
+      setCopyPromptText("");
+      if (text) {
+        invoke("copy_text", { text })
+          .then(() => {
+            setDockDoneLabel("Copied");
+            setDockDoneFlash(true);
+            notify("Copied");
+          })
+          .catch((e) => setError(String(e)));
+      }
+    } else if (action === "dismiss_copy") {
+      setCopyPromptText("");
     }
   };
 
@@ -2687,6 +2749,16 @@ function App() {
                     />
                     Play start / stop chime
                   </label>
+                  {!mac && !linux && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={muteBackground}
+                        onChange={() => setMuteBackground(!muteBackground)}
+                      />
+                      Mute background sound while dictating
+                    </label>
+                  )}
                 </div>
               </section>
 

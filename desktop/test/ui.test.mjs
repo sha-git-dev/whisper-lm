@@ -148,6 +148,9 @@ async function setup(t, opts = {}) {
         ? "Overview\nTeam aligned on Rust release."
         : "Hello, WhisperLM world.";
     }
+    if (name === "paste_text") {
+      return opts.pasteText ? opts.pasteText(args) : { status: "pasted" };
+    }
   };
 
   const emit = async (event, payload) => {
@@ -566,4 +569,139 @@ test("says when the biggest model would run on the processor", async (t) => {
       assert.equal(/Slow here: no graphics card found/.test(w.document.body.textContent), !vulkanServer);
     });
   }
+});
+
+test("floating dock renders copy prompt and fires copy/dismiss actions", async (t) => {
+  const { w, calls, emit } = await setup(t, { dock: true });
+  await emit("dock-state", {
+    status: "copy_prompt",
+    theme: "Glass",
+    position: "bottom",
+    message: "Not pasted — copy?",
+  });
+  assert.ok(w.document.querySelector(".pill-capsule.prompt-mode"));
+  assert.match(w.document.querySelector(".pill-prompt").textContent, /Not pasted — copy\?/);
+
+  w.document.querySelector(".pill-copy-btn").click();
+  await wait(20);
+  assert.ok(
+    calls.some(([name, args]) => name === "dock_action" && args.action === "copy_last"),
+  );
+
+  w.document.querySelector(".pill-dismiss-btn").click();
+  await wait(20);
+  assert.ok(
+    calls.some(([name, args]) => name === "dock_action" && args.action === "dismiss_copy"),
+  );
+});
+
+test("prompts to copy only when dictation is not pasted into a text field", async (t) => {
+  let pasteResult = { status: "not_pasted", message: "No text field selected" };
+  const hw = {
+    platform: "windows",
+    arch: "x86_64",
+    free: 300e9,
+    ram: 16 * 2 ** 30,
+    cores: 8,
+    ready: ["tiny"],
+    engines: { vulkan: false, vulkanLarge: false, qwen: false, ffmpeg: true },
+    devices: [],
+    drives: [],
+    legacyAvailable: false,
+    models: [{ id: "tiny", name: "Whisper Tiny", file: "ggml-tiny.bin", note: "", ram: 4, bytes: 1 }],
+  };
+  const { w, calls, emit } = await setup(t, {
+    storage: { model: "tiny", dockPos: "off" },
+    hw,
+    transcript: "A very long dictation you do not want to lose",
+    pasteText: () => pasteResult,
+  });
+  // Simulate dictation while another app (not WhisperLM) is focused.
+  w.document.hasFocus = () => false;
+  const bar = () => calls.filter(([n]) => n === "dock_state").at(-1)[1].state;
+  const dictate = async () => {
+    await emit("dock-action", "dictate");
+    await emit("dock-action", "dictate");
+  };
+  await wait(60);
+
+  // 1. Not in a text field -> temporarily reveals bar with copy prompt, does not touch clipboard yet.
+  await dictate();
+  assert.equal(bar().status, "copy_prompt");
+  assert.equal(bar().message, "Not pasted — copy?");
+  assert.equal(bar().position, "bottom");
+  assert.ok(!calls.some(([n]) => n === "copy_text"));
+  assert.ok(
+    calls.some(([n, a]) => n === "configure_dock" && a.position === "bottom"),
+  );
+
+  // Clicking Copy copies the full transcript and flashes Copied.
+  await emit("dock-action", "copy_last");
+  assert.ok(
+    calls.some(
+      ([n, a]) => n === "copy_text" && a.text === "A very long dictation you do not want to lose",
+    ),
+  );
+  assert.equal(bar().status, "done");
+  assert.equal(bar().message, "Copied");
+
+  // 2. Dismissing skips copying cleanly.
+  const copyCountBeforeDismiss = calls.filter(([n]) => n === "copy_text").length;
+  await dictate();
+  assert.equal(bar().status, "copy_prompt");
+  await emit("dock-action", "dismiss_copy");
+  assert.equal(bar().status, "idle");
+  assert.equal(calls.filter(([n]) => n === "copy_text").length, copyCountBeforeDismiss);
+
+  // 3. Normal paste into a text field -> never shows copy prompt.
+  pasteResult = { status: "pasted" };
+  await dictate();
+  assert.equal(bar().status, "done");
+  assert.equal(bar().message, "Done");
+});
+
+test("mutes background sound during Windows dictation by default, never during meetings", async (t) => {
+  const hw = {
+    platform: "windows",
+    arch: "x86_64",
+    free: 300e9,
+    ram: 16 * 2 ** 30,
+    cores: 8,
+    ready: ["tiny"],
+    engines: { vulkan: false, vulkanLarge: false, qwen: false, ffmpeg: true },
+    devices: [],
+    drives: [],
+    legacyAvailable: false,
+    models: [{ id: "tiny", name: "Whisper Tiny", file: "ggml-tiny.bin", note: "", ram: 4, bytes: 1 }],
+  };
+  const { w, calls, click, emit } = await setup(t, {
+    storage: { model: "tiny" },
+    hw,
+  });
+  const lastStart = () => calls.filter(([n]) => n === "start").at(-1)?.[1];
+
+  // Dictation on Windows defaults to muting background audio after the start chime.
+  await emit("dock-action", "dictate");
+  assert.equal(lastStart().muteBackground, true);
+  assert.equal(lastStart().muteDelayMs, 140);
+  await emit("dock-action", "dictate");
+
+  // Meeting recording must never mute background audio.
+  await click("Meetings");
+  await click("Record meeting");
+  assert.equal(lastStart().muteBackground, false);
+  await click("Stop recording");
+
+  // Turning off the setting disables muting on dictation.
+  await click("Settings");
+  const muteBox = [...w.document.querySelectorAll("label.check")]
+    .find((l) => l.textContent.includes("Mute background sound"))
+    ?.querySelector("input");
+  assert.ok(muteBox, "Mute background sound checkbox should appear on Windows");
+  assert.equal(muteBox.checked, true);
+  muteBox.click();
+  await wait(25);
+  await emit("dock-action", "dictate");
+  assert.equal(lastStart().muteBackground, false);
+  await emit("dock-action", "dictate");
 });
