@@ -5,6 +5,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+# Resolve the project root (the folder above scripts\) and work from there,
+# so the relative paths below (bin\, models\, logs\) land in the project.
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
