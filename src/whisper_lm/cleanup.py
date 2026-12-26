@@ -11,6 +11,7 @@ from whisper_lm.config import AppConfig
 from whisper_lm.injector import WindowContext
 
 _FILLER_ONLY_RE = re.compile(r"^[\s.,!?;:\-—…\"'()\[\]،؛؟]+$")
+# Matches Arabic-script characters (Unicode block U+0600–U+06FF), used to detect Arabic dictionary terms.
 _HAS_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 _SENTENCE_END_RE = re.compile(r"[.?!\u061F\u2026](?=$|\s)")
 _TRAILING_MARKS_RE = re.compile(r"[,.;:?!\u060C\u061B\u061F\u2026]+$")
