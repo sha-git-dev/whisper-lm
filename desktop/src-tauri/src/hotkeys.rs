@@ -36,12 +36,81 @@ impl PasteOutcome {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaretRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetContext {
+    pub app_name: String,
+    pub field_state: &'static str, // "editable" | "not_editable" | "unknown"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caret_rect: Option<CaretRect>,
+    pub hwnd: isize,
+}
+
 #[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusState {
     Editable,
     NotEditable,
     Unknown,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl FocusState {
+    fn as_str(self) -> &'static str {
+        match self {
+            FocusState::Editable => "editable",
+            FocusState::NotEditable => "not_editable",
+            FocusState::Unknown => "unknown",
+        }
+    }
+}
+
+/// Validates a candidate caret or compact edit-control bounding rectangle so bogus `(0,0,0,0)` or
+/// huge full-screen document panes never place the floating caret indicator in a random corner.
+#[cfg(any(target_os = "windows", test))]
+fn validate_caret_rect(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    from_control_bounds: bool,
+) -> Option<CaretRect> {
+    if x == 0 && y == 0 && width <= 0 && height <= 0 {
+        return None;
+    }
+    if x.abs() > 32_000 || y.abs() > 32_000 {
+        return None;
+    }
+    if from_control_bounds {
+        if !(14..=140).contains(&height) || !(36..=1800).contains(&width) {
+            return None;
+        }
+        // Anchor neatly near the upper-right inside edge of a compact input box.
+        return Some(CaretRect {
+            x: x + width - 16,
+            y,
+            width: 2,
+            height,
+        });
+    }
+    if !(6..=160).contains(&height) || !(0..=64).contains(&width) {
+        return None;
+    }
+    Some(CaretRect {
+        x,
+        y,
+        width: width.max(1),
+        height,
+    })
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -126,16 +195,25 @@ fn classify_uia_element(
     }
 }
 
-pub fn paste_text_at_cursor(text: &str, restore_clipboard: bool) -> PasteOutcome {
+pub fn paste_text_at_cursor(
+    text: &str,
+    restore_clipboard: bool,
+    target_hwnd: Option<isize>,
+) -> PasteOutcome {
     if text.is_empty() {
         return PasteOutcome::pasted();
     }
     #[cfg(target_os = "windows")]
     {
+        if let Some(hwnd) = target_hwnd.filter(|&h| h != 0) {
+            win32::refocus_if_self_foreground(hwnd);
+        }
         if win32::focused_field_state() == FocusState::NotEditable {
             return PasteOutcome::not_pasted("No text field selected");
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = target_hwnd;
     #[cfg(target_os = "linux")]
     {
         let previous = restore_clipboard.then(crate::linux::copied).flatten();
@@ -154,6 +232,52 @@ pub fn paste_text_at_cursor(text: &str, restore_clipboard: bool) -> PasteOutcome
     }
     #[cfg(not(target_os = "linux"))]
     paste_with_clipboard(text, restore_clipboard)
+}
+
+/// Safely pastes a single completed live phrase only if the exact locked target window is still
+/// foreground and focused on an editable text field. Never steals focus or backspaces.
+pub fn paste_live_chunk(text: &str, restore_clipboard: bool, target_hwnd: isize) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if target_hwnd != 0 && !win32::is_hwnd_foreground(target_hwnd) {
+            return false;
+        }
+        if win32::focused_field_state() == FocusState::NotEditable {
+            return false;
+        }
+        paste_with_clipboard(text, restore_clipboard).status == "pasted"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (restore_clipboard, target_hwnd);
+        false
+    }
+}
+
+pub fn inspect_target_now() -> TargetContext {
+    #[cfg(target_os = "windows")]
+    {
+        win32::inspect_target()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        TargetContext {
+            app_name: crate::capture::foreground_app(),
+            field_state: "unknown",
+            caret_rect: None,
+            hwnd: 0,
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn inspect_target() -> Result<TargetContext> {
+    tauri::async_runtime::spawn_blocking(inspect_target_now)
+        .await
+        .map_err(err)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -332,16 +456,120 @@ mod win32 {
         }
     }
 
-    pub fn focused_field_state() -> FocusState {
-        use windows::core::Interface;
-        use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    fn extract_safearray_rect(psa: *mut windows::Win32::System::Com::SAFEARRAY) -> Option<CaretRect> {
+        use windows::Win32::System::Ole::{
+            SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+            SafeArrayUnaccessData,
+        };
+        if psa.is_null() {
+            return None;
+        }
+        struct ArrayGuard(*mut windows::Win32::System::Com::SAFEARRAY);
+        impl Drop for ArrayGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = SafeArrayDestroy(self.0);
+                }
+            }
+        }
+        let _guard = ArrayGuard(psa);
+        unsafe {
+            let lb = SafeArrayGetLBound(psa, 1).ok()?;
+            let ub = SafeArrayGetUBound(psa, 1).ok()?;
+            let count = (ub - lb + 1) as usize;
+            if count < 4 {
+                return None;
+            }
+            let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+            SafeArrayAccessData(psa, &mut ptr).ok()?;
+            let res = if !ptr.is_null() {
+                let slice = std::slice::from_raw_parts(ptr as *const f64, count);
+                // UIA bounding rects come in groups of 4 f64s: [left, top, width, height].
+                let (l, t, w, h) = (slice[0], slice[1], slice[2], slice[3]);
+                if l.is_finite() && t.is_finite() && w.is_finite() && h.is_finite() {
+                    validate_caret_rect(
+                        l.round() as i32,
+                        t.round() as i32,
+                        w.round() as i32,
+                        h.round() as i32,
+                        false,
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let _ = SafeArrayUnaccessData(psa);
+            res
+        }
+    }
+
+    pub fn is_hwnd_foreground(hwnd: isize) -> bool {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
+        if hwnd == 0 {
+            return false;
+        }
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return false;
+            }
+            let target = HWND(hwnd as *mut std::ffi::c_void);
+            let fg_root = GetAncestor(fg, GA_ROOT);
+            let tgt_root = GetAncestor(target, GA_ROOT);
+            let a = if fg_root.0.is_null() { fg.0 } else { fg_root.0 };
+            let b = if tgt_root.0.is_null() { target.0 } else { tgt_root.0 };
+            a == b
+        }
+    }
+
+    /// Only restores focus to `target_hwnd` if WhisperLM itself (or no window) accidentally holds
+    /// foreground focus right before pasting. Never steals focus from another app the user clicked into.
+    pub fn refocus_if_self_foreground(target_hwnd: isize) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+            SetForegroundWindow, ShowWindow, SW_RESTORE,
+        };
+        if target_hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let target = HWND(target_hwnd as *mut std::ffi::c_void);
+            if !IsWindow(Some(target)).as_bool() {
+                return;
+            }
+            let fg = GetForegroundWindow();
+            if !fg.0.is_null() {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(fg, Some(&mut pid));
+                if pid != 0 && pid != std::process::id() {
+                    return;
+                }
+            }
+            if IsIconic(target).as_bool() {
+                let _ = ShowWindow(target, SW_RESTORE);
+            }
+            let _ = BringWindowToTop(target);
+            let _ = SetForegroundWindow(target);
+            thread::sleep(Duration::from_millis(55));
+        }
+    }
+
+    pub fn inspect_target() -> TargetContext {
+        use windows::core::{Interface, BOOL};
+        use windows::Win32::Foundation::{POINT, RPC_E_CHANGED_MODE};
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
             COINIT_MULTITHREADED,
         };
         use windows::Win32::UI::Accessibility::{
-            CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_TextEditPatternId,
-            UIA_ValuePatternId,
+            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextPattern2,
+            IUIAutomationValuePattern, UIA_TextEditPatternId, UIA_TextPattern2Id,
+            UIA_TextPatternId, UIA_ValuePatternId,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
             GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
@@ -360,15 +588,29 @@ mod win32 {
         unsafe {
             let fg = GetForegroundWindow();
             if fg.0.is_null() {
-                return FocusState::NotEditable;
+                return TargetContext {
+                    app_name: String::new(),
+                    field_state: FocusState::NotEditable.as_str(),
+                    caret_rect: None,
+                    hwnd: 0,
+                };
             }
             let mut pid = 0u32;
             let tid = GetWindowThreadProcessId(fg, Some(&mut pid));
             if pid != 0 && pid == std::process::id() {
-                return FocusState::NotEditable;
+                return TargetContext {
+                    app_name: String::new(),
+                    field_state: FocusState::NotEditable.as_str(),
+                    caret_rect: None,
+                    hwnd: 0,
+                };
             }
 
+            let hwnd = fg.0 as isize;
+            let app_name = crate::capture::friendly_app_for_hwnd(hwnd);
+
             let mut focus_hwnd = fg;
+            let mut known_editable = false;
             if tid != 0 {
                 let mut gui = GUITHREADINFO {
                     cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -376,7 +618,33 @@ mod win32 {
                 };
                 if GetGUIThreadInfo(tid, &mut gui).is_ok() {
                     if !gui.hwndCaret.0.is_null() {
-                        return FocusState::Editable;
+                        let mut pt_tl = POINT {
+                            x: gui.rcCaret.left,
+                            y: gui.rcCaret.top,
+                        };
+                        let mut pt_br = POINT {
+                            x: gui.rcCaret.right,
+                            y: gui.rcCaret.bottom,
+                        };
+                        let caret = if ClientToScreen(gui.hwndCaret, &mut pt_tl).as_bool()
+                            && ClientToScreen(gui.hwndCaret, &mut pt_br).as_bool()
+                        {
+                            validate_caret_rect(
+                                pt_tl.x,
+                                pt_tl.y,
+                                (pt_br.x - pt_tl.x).max(1),
+                                pt_br.y - pt_tl.y,
+                                false,
+                            )
+                        } else {
+                            None
+                        };
+                        return TargetContext {
+                            app_name,
+                            field_state: FocusState::Editable.as_str(),
+                            caret_rect: caret,
+                            hwnd,
+                        };
                     }
                     if !gui.hwndFocus.0.is_null() {
                         focus_hwnd = gui.hwndFocus;
@@ -389,7 +657,7 @@ mod win32 {
             if cls_len > 0 {
                 let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
                 if is_editable_window_class(&cls) {
-                    return FocusState::Editable;
+                    known_editable = true;
                 }
             }
 
@@ -397,21 +665,63 @@ mod win32 {
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             let _com_guard = ComGuard(hr.is_ok());
             if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-                return FocusState::Unknown;
+                return TargetContext {
+                    app_name,
+                    field_state: if known_editable {
+                        FocusState::Editable.as_str()
+                    } else {
+                        FocusState::Unknown.as_str()
+                    },
+                    caret_rect: None,
+                    hwnd,
+                };
             }
 
             let automation: IUIAutomation =
                 match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
                     Ok(a) => a,
-                    Err(_) => return FocusState::Unknown,
+                    Err(_) => {
+                        return TargetContext {
+                            app_name,
+                            field_state: if known_editable {
+                                FocusState::Editable.as_str()
+                            } else {
+                                FocusState::Unknown.as_str()
+                            },
+                            caret_rect: None,
+                            hwnd,
+                        };
+                    }
                 };
             let el = match automation.GetFocusedElement() {
                 Ok(e) => e,
-                Err(_) => return FocusState::Unknown,
+                Err(_) => {
+                    return TargetContext {
+                        app_name,
+                        field_state: if known_editable {
+                            FocusState::Editable.as_str()
+                        } else {
+                            FocusState::Unknown.as_str()
+                        },
+                        caret_rect: None,
+                        hwnd,
+                    };
+                }
             };
             let control_type = match el.CurrentControlType() {
                 Ok(ct) => ct.0,
-                Err(_) => return FocusState::Unknown,
+                Err(_) => {
+                    return TargetContext {
+                        app_name,
+                        field_state: if known_editable {
+                            FocusState::Editable.as_str()
+                        } else {
+                            FocusState::Unknown.as_str()
+                        },
+                        caret_rect: None,
+                        hwnd,
+                    };
+                }
             };
             let is_enabled = el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
             let value_is_read_only = el
@@ -421,7 +731,70 @@ mod win32 {
                 .and_then(|vp| vp.CurrentIsReadOnly().ok().map(|b| b.as_bool()));
             let has_text_edit = el.GetCurrentPattern(UIA_TextEditPatternId).is_ok();
 
-            classify_uia_element(control_type, is_enabled, value_is_read_only, has_text_edit)
+            let mut state =
+                classify_uia_element(control_type, is_enabled, value_is_read_only, has_text_edit);
+            if known_editable {
+                state = FocusState::Editable;
+            }
+
+            let mut caret_rect = None;
+            if state == FocusState::Editable {
+                // 1. Best accuracy in modern Chrome / Edge / Word / Win11 Notepad / Electron:
+                //    IUIAutomationTextPattern2::GetCaretRange -> GetBoundingRectangles.
+                if let Ok(unk) = el.GetCurrentPattern(UIA_TextPattern2Id) {
+                    if let Ok(tp2) = unk.cast::<IUIAutomationTextPattern2>() {
+                        let mut is_active = BOOL(0);
+                        if let Ok(range) = tp2.GetCaretRange(&mut is_active) {
+                            if let Ok(psa) = range.GetBoundingRectangles() {
+                                caret_rect = extract_safearray_rect(psa);
+                            }
+                        }
+                    }
+                }
+                // 2. Fallback: active text selection range bounding rect.
+                if caret_rect.is_none() {
+                    if let Ok(unk) = el.GetCurrentPattern(UIA_TextPatternId) {
+                        if let Ok(tp) = unk.cast::<IUIAutomationTextPattern>() {
+                            if let Ok(arr) = tp.GetSelection() {
+                                if arr.Length().unwrap_or(0) > 0 {
+                                    if let Ok(range) = arr.GetElement(0) {
+                                        if let Ok(psa) = range.GetBoundingRectangles() {
+                                            caret_rect = extract_safearray_rect(psa);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // 3. Fallback: compact input box bounds (UIA_Edit / UIA_ComboBox only).
+                if caret_rect.is_none() && matches!(control_type, 50004 | 50003) {
+                    if let Ok(r) = el.CurrentBoundingRectangle() {
+                        caret_rect = validate_caret_rect(
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                            true,
+                        );
+                    }
+                }
+            }
+
+            TargetContext {
+                app_name,
+                field_state: state.as_str(),
+                caret_rect,
+                hwnd,
+            }
+        }
+    }
+
+    pub fn focused_field_state() -> FocusState {
+        match inspect_target().field_state {
+            "editable" => FocusState::Editable,
+            "not_editable" => FocusState::NotEditable,
+            _ => FocusState::Unknown,
         }
     }
 
@@ -845,6 +1218,30 @@ mod win32 {
             assert!(!is_editable_window_class("Chrome_WidgetWin_1"));
             assert!(!is_editable_window_class("GHOST_WindowClass"));
             assert!(!is_editable_window_class("Progman"));
+        }
+
+        #[test]
+        fn validates_caret_and_compact_input_rects() {
+            // Valid blinking caret rect
+            assert_eq!(
+                validate_caret_rect(540, 310, 2, 22, false),
+                Some(CaretRect { x: 540, y: 310, width: 2, height: 22 })
+            );
+            // Zero-width UIA caret is normalized to width 1
+            assert_eq!(
+                validate_caret_rect(540, 310, 0, 20, false),
+                Some(CaretRect { x: 540, y: 310, width: 1, height: 20 })
+            );
+            // Bogus empty or oversized caret rect rejected
+            assert_eq!(validate_caret_rect(0, 0, 0, 0, false), None);
+            assert_eq!(validate_caret_rect(100, 100, 600, 400, false), None);
+            // Compact edit input box anchored near right inside edge
+            assert_eq!(
+                validate_caret_rect(200, 80, 400, 36, true),
+                Some(CaretRect { x: 584, y: 80, width: 2, height: 36 })
+            );
+            // Giant document pane rejected for control-bounds fallback
+            assert_eq!(validate_caret_rect(0, 0, 1920, 1000, true), None);
         }
     }
 }

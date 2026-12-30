@@ -6,23 +6,29 @@ Private, GPU-accelerated Windows voice dictation, automatic meeting recording, m
 
 - **Watch it work, 49 seconds with sound:** https://sha-git-dev.github.io/whisper-lm/#film
 - **Website & Download:** https://sha-git-dev.github.io/whisper-lm/
-- **New, built in Rust, for Windows, Mac and Linux (preview):** https://github.com/sha-git-dev/whisper-lm/releases/tag/v0.3.0-preview.6
-- **Latest Windows Release:** https://github.com/sha-git-dev/whisper-lm/releases/latest
+- **Latest Release (v0.3.0 — Rust, for Windows, Mac and Linux):** https://github.com/sha-git-dev/whisper-lm/releases/latest
 
-## The Rust version
-The next WhisperLM is being rebuilt in **Rust** (Tauri 2, with a React interface). Its code is in [`desktop/`](desktop), and you can download the preview for [Windows](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Preview-Setup.exe), [Mac with an Apple chip](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Apple-chip.dmg) [Mac with an Intel chip](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Intel.dmg), [Ubuntu and Debian](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.deb) or [other Linux systems](https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.AppImage). It installs next to the current version and leaves its data alone.
+## WhisperLM (Rust + Tauri — Windows, macOS & Linux)
+WhisperLM `v0.3.0` is built in **Rust** (Tauri 2, with a React interface). Its code is in [`desktop/`](desktop), and you can download it for [Windows](https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Setup.exe), [Mac with an Apple chip](https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Mac-Apple-chip.dmg), [Mac with an Intel chip](https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Mac-Intel.dmg), [Ubuntu and Debian](https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Linux.deb) or [other Linux systems](https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Linux.AppImage). Upgrading from an earlier preview copies your models, recordings, and history automatically.
 
-![The Rust preview in its Glass design](docs/rust/glass.webp)
+![WhisperLM in its Glass design](docs/rust/glass.webp)
 
 - **Four designs:** Midnight, Glass, Comic and Paper, each with its own layout.
+- **Launch with your computer:** registers automatically when installed on Windows (starts silently in the system tray) and is clearly visible right at the top of **Settings** on Windows, Mac, and Linux.
+- **Stealth & background floating bar:** hide the bar completely (`Hidden (background)`), turn off hover buttons, or slide its resting opacity smoothly down to **0%** (invisible and click-through until you dictate).
+- **Clear target-field indication & pulsing caret beacon:** immediately shows a pulsing blue indicator near your text cursor (Windows) and `"Typing in <App>"` on the bar when locked onto an editable field — or warns `"No text field · will copy"` up front if no text box is focused.
+- **Live background pre-transcription:** on a warm local GPU, finished phrases transcribe at natural pauses while you keep speaking (showing a subtle live caption on the bar and finishing almost instantaneously when you let go), with an optional opt-in setting to type finished phrases as you pause.
 - **Record a screen or one app:** every screen and open window is shown with a live preview before you start.
 - **Meetings play inside the app:** video, sound wave, transcript and summary on one page.
 - **Dictionary suggestions** with a plain yes or no.
 - **Works without a graphics card:** a small app plus a speech model from 78 MB to 1.6 GB. On Windows it uses the graphics card through Vulkan if there is one. On Macs with an Apple chip it uses the built-in graphics through Metal.
 - **Tells you when it fails:** if a dictation doesn't come through, the bar says so within seconds and keeps the recording so you can try again.
+- **Mutes background sound while dictating (Windows):** silences other sound while you talk (skipping meeting recordings and leaving audio you muted yourself alone) and brings it back when you stop.
+- **Stays above the taskbar & offers to copy when not in a text box:** the floating bar stays on top of the Windows taskbar and custom bars, and if you weren't in a text field it offers a one-click **Copy** button instead of pressing Ctrl+V blindly.
+- **Automatic in-app updates:** checks GitHub Releases on launch and periodically in the background, showing a one-click **Update now** prompt (and a manual **Check for updates** button in Settings and About) that verifies SHA-256 and upgrades in place while keeping your models and history intact.
 - **Your choice of engine:** local Whisper, or your own key for Gemini, OpenAI, Groq, Deepgram or any OpenAI-compatible service. Nothing is uploaded until you approve it.
 
-Not in the preview yet: automatic call detection, speaker labels, live transcription while you talk, and in-app updates.
+Still planned for future releases: automatic call detection and multi-speaker labels (still available in the legacy Windows v0.2.5 source under `src/`).
 
 **On a Mac** (macOS 13 or newer): the Mac version is new. It has been tested on GitHub's Mac computers, but not yet with a real microphone on someone's own Mac. It isn't signed by Apple, so the first time you open it, go to **System Settings > Privacy & Security** and click **Open Anyway**. The app then asks for the microphone, for Accessibility (so it can type for you), and for screen recording if you record calls. Hold **Control + Command** to talk.
 
@@ -37,7 +43,7 @@ Not in the preview yet: automatic call detection, speaker labels, live transcrip
 - **Never Lose a Dictation:** If you click away while WhisperLM is finishing, it re-focuses the window you started in before pasting; if that window is gone, the text stays on your clipboard with a “press Ctrl+V” hint.
 - **Follows Your Monitor:** The floating pill moves to whichever display you're working on.
 - **Automatic Meeting Detection & Dual-Stream Capture:** Detects Google Meet, Zoom, Microsoft Teams, Discord, WhatsApp, Webex, and Slack calls automatically, recording both your microphone and system audio via WASAPI loopback.
-- **Screen & App-Window Recording** (in this source code and in the Rust preview, not in the v0.2.5 download): Click the bar's record button to choose audio only, a whole screen, or one app window. Video is saved locally as an MP4 next to its transcript and summary, with system audio and your mic in sync. Video files are never cloud-synced.
+- **Screen & App-Window Recording** (in WhisperLM v0.3.0): Click the bar's record button to choose audio only, a whole screen, or one app window. Video is saved locally as an MP4 next to its transcript and summary, with system audio and your mic in sync. Video files are never cloud-synced.
 - **Multi-Speaker Attribution & Local Summaries:** Separates `You` vs remote speakers (`Speaker 1`, `Speaker 2`, ...) and summarizes full transcripts locally into structured **Overview**, **Key Points**, **Decisions**, and **Action Items** via `Qwen3-4B-Instruct-2507`.
 - **History on Your PC, Optional Cloud Copy:** Recording, speech recognition and AI formatting all run on your machine, and history is saved in `%APPDATA%\WhisperLM` (`Today`, `This Week`, `This Month`, `All`). If Google Drive, OneDrive or Dropbox is set up, a backup of your **text** (dictations, transcripts and dictionary, never audio or video) is kept in your own folder there by default. Choose another folder, your own **Firebase**, a **GitHub private Gist**, or **Off** in **Settings → Cloud Backup**. No WhisperLM account exists.
 - **Automatic In-App Updates:** Checks GitHub Releases cleanly and prompts when a new version is ready (`Update Now` downloads, upgrades cleanly keeping your data/models intact, and relaunches).

@@ -135,6 +135,20 @@ pub fn build_whisper_prompt(language: &str, arabic_mode: &str, words: &[String])
 pub async fn hardware(app: AppHandle) -> Result<serde_json::Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = crate::data(&app)?;
+        let (engines, devices, drives, legacy_avail, startup) = std::thread::scope(|s| {
+            let h_eng = s.spawn(crate::engines::available);
+            let h_dev = s.spawn(crate::audio::list_input_devices);
+            let h_drv = s.spawn(crate::sync::detect_drives);
+            let h_leg = s.spawn(crate::sync::legacy_data_available);
+            let h_st = s.spawn(crate::startup::current_status);
+            (
+                h_eng.join().unwrap_or_else(|_| serde_json::json!({})),
+                h_dev.join().unwrap_or_default(),
+                h_drv.join().unwrap_or_default(),
+                h_leg.join().unwrap_or(false),
+                h_st.join().ok(),
+            )
+        });
         let mut sys = sysinfo::System::new();
         sys.refresh_memory();
         let free = fs2::available_space(&dir).map_err(err)?;
@@ -147,13 +161,15 @@ pub async fn hardware(app: AppHandle) -> Result<serde_json::Value> {
         Ok(serde_json::json!({
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
+            "version": crate::updater::CURRENT_VERSION,
             "ram": ram,
             "free": free,
             "cores": threads(),
-            "engines": crate::engines::available(),
-            "devices": crate::audio::list_input_devices(),
-            "drives": crate::sync::detect_drives(),
-            "legacyAvailable": crate::sync::legacy_data_available(),
+            "engines": engines,
+            "devices": devices,
+            "drives": drives,
+            "legacyAvailable": legacy_avail,
+            "startup": startup,
             "models": MODELS,
             "textModel": TEXT_MODEL,
             "textReady": installed(&dir, TEXT_MODEL),

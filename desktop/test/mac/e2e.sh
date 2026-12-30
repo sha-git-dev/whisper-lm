@@ -2,7 +2,7 @@
 # Uses the finished Mac app the way a person would, on GitHub's Mac computers. Needs BlackHole as speaker and microphone.
 # usage: e2e.sh <folder with the .dmg> <output folder>
 set -u
-dmg=$1; out=$2; app="/Applications/WhisperLM Preview.app"; here="$(cd "$(dirname "$0")" && pwd)"
+dmg=$1; out=$2; app="/Applications/WhisperLM.app"; here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$out"; bad=0
 limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }          # limit <seconds> <command…>
 osascript() { limit 12 /usr/bin/osascript "$@"; }
@@ -24,7 +24,7 @@ swiftc -O "$here/poke.swift" -o "$out/poke"
 
 # ---- install from the download
 mnt=$(hdiutil attach -nobrowse "$dmg"/*.dmg | grep -o '/Volumes/.*'); ls -la "$mnt"
-cp -R "$mnt/WhisperLM Preview.app" /Applications/; hdiutil detach "$mnt" >/dev/null
+cp -R "$mnt/WhisperLM.app" /Applications/; hdiutil detach "$mnt" >/dev/null
 ls -la "$app/Contents/MacOS"
 for f in "$app/Contents/MacOS/"*; do echo "$(basename "$f"): $(lipo -archs "$f") $(vtool -show-build "$f" | grep minos)"; done | tee "$out/programs.txt"
 
@@ -32,7 +32,7 @@ for f in "$app/Contents/MacOS/"*; do echo "$(basename "$f"): $(lipo -archs "$f")
 open "$app"; sleep 12; shot 0-first-start
 pkill -f "MacOS/whisperlm-desktop"; sleep 2
 "$here/setup.sh" allow
-data="$HOME/Library/Application Support/app.whisperlm.preview"; mkdir -p "$data"
+data="$HOME/Library/Application Support/app.whisperlm"; mkdir -p "$data"
 curl -fsSL -o "$data/ggml-tiny.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
 curl -fsSL -o "$out/story.gguf" https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
 helper="$app/Contents/MacOS/whisperlm-mac"

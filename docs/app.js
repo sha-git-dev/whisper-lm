@@ -385,7 +385,7 @@
     pickCoin(tabs[0].dataset.coin);
   }
 
-  // The four designs of the Rust preview
+  // The four designs of WhisperLM
   const lookTabs = document.getElementById("lookTabs");
   const lookShot = document.getElementById("lookShot");
   if (lookTabs && lookShot) {
@@ -397,7 +397,7 @@
       tab.addEventListener("click", () => {
         tabs.forEach((t) => t.setAttribute("aria-pressed", String(t === tab)));
         lookShot.src = wanted(tab.dataset.look);
-        lookShot.alt = `The WhisperLM Rust preview in its ${tab.textContent} design: word count, a 30-day chart and recent dictations`;
+        lookShot.alt = `WhisperLM in its ${tab.textContent} design: word count, a 30-day chart and recent dictations`;
       }),
     );
   }

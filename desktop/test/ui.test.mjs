@@ -94,7 +94,32 @@ async function setup(t, opts = {}) {
     if (name === "permissions") return opts.permissions || null;
     if (name === "download") hw.ready.push(args.id);
     if (name === "import_wav" || name === "finish") {
+      if (opts.finish) return opts.finish();
       return { seconds: 9, hasVideo: !!opts.hasVideo };
+    }
+    if (name === "inspect_target") {
+      return opts.inspectTarget
+        ? opts.inspectTarget()
+        : { appName: "Chrome", fieldState: "editable", caretRect: { x: 400, y: 260, width: 2, height: 22 }, hwnd: 101 };
+    }
+    if (name === "check_for_update") {
+      return opts.updateInfo !== undefined ? opts.updateInfo : null;
+    }
+    if (name === "install_update") {
+      return opts.installUpdate ? opts.installUpdate(args) : "relaunching";
+    }
+    if (name === "set_startup_enabled") {
+      const next = {
+        supported: true,
+        installed: true,
+        enabled: !!args.enabled,
+        blockedByOs: false,
+        detail: args.enabled
+          ? "Starts silently in the background when you sign in to Windows."
+          : "Not set to launch at sign-in yet.",
+      };
+      hw.startup = next;
+      return next;
     }
     if (name === "save_recording") return !!opts.hasVideo;
     if (name === "playback" || name === "playback_video") {
@@ -156,7 +181,7 @@ async function setup(t, opts = {}) {
   const emit = async (event, payload) => {
     const fns = w.__listeners?.[event] || [];
     for (const fn of fns) fn({ payload });
-    await wait(45);
+    await wait(65);
   };
 
   w.eval(ui);
@@ -188,7 +213,14 @@ async function setup(t, opts = {}) {
   if (!opts.dock) {
     for (let i = 0; i < 30 && !find("Download"); i++) await wait(20);
   } else {
-    await wait(40);
+    for (
+      let i = 0;
+      i < 30 && !w.document.documentElement.classList.contains("floating");
+      i++
+    ) {
+      await wait(20);
+    }
+    await wait(20);
   }
   return { w, calls, find, click, input, emit };
 }
@@ -704,4 +736,171 @@ test("mutes background sound during Windows dictation by default, never during m
   await emit("dock-action", "dictate");
   assert.equal(lastStart().muteBackground, false);
   await emit("dock-action", "dictate");
+});
+
+test("prominent Launch with Computer card auto-enables on installed copy and handles OS blocks", async (t) => {
+  const hw = {
+    platform: "windows",
+    arch: "x86_64",
+    free: 5e9,
+    ram: 16 * 2 ** 30,
+    cores: 8,
+    ready: ["tiny"],
+    engines: { vulkan: false, vulkanLarge: false, qwen: false, ffmpeg: true },
+    devices: [],
+    drives: [],
+    legacyAvailable: false,
+    startup: {
+      supported: true,
+      installed: true,
+      enabled: false,
+      blockedByOs: false,
+      detail: "Not set to launch at sign-in yet.",
+    },
+    models: [{ id: "tiny", name: "Whisper Tiny", file: "ggml-tiny.bin", note: "", ram: 4, bytes: 1 }],
+  };
+  const { w, calls, click } = await setup(t, { hw });
+  await wait(40);
+
+  // Installed copy automatically registers launch at startup on first run.
+  assert.ok(
+    calls.some(([n, a]) => n === "set_startup_enabled" && a.enabled === true),
+    "Installed app should auto-enable startup on first launch",
+  );
+  assert.ok(w.document.querySelector(".startup-card.startup-on"));
+  assert.match(w.document.querySelector(".startup-card").textContent, /On · Starts in background/);
+
+  // User can explicitly toggle startup off, highlighting the Off status clearly.
+  await click("Turn off");
+  assert.ok(calls.some(([n, a]) => n === "set_startup_enabled" && a.enabled === false));
+  assert.ok(w.document.querySelector(".startup-card.startup-off"));
+  assert.match(w.document.querySelector(".startup-card").textContent, /Off · Not starting automatically/);
+});
+
+test("floating bar opacity slider down to 0%, disabled hover buttons, and pulsing blue vs amber target badges", async (t) => {
+  const { w, emit } = await setup(t, { dock: true });
+
+  // Opacity 0% + hoverButtons off -> completely invisible ghost at idle with no hover controls.
+  await emit("dock-state", {
+    status: "idle",
+    theme: "Midnight",
+    position: "bottom",
+    idleOpacity: 0,
+    hoverButtons: false,
+  });
+  assert.ok(w.document.querySelector(".pill-hit-pad.ghost"));
+  assert.equal(w.document.querySelector(".pill-hover-group"), null);
+  assert.equal(w.document.querySelector(".pill-capsule").style.opacity, "0");
+
+  // Hovering does not expand buttons when hoverButtons is false.
+  w.document.querySelector(".pill-anchor").dispatchEvent(new w.MouseEvent("mouseover", { bubbles: true }));
+  await wait(80);
+  assert.equal(w.document.querySelector(".pill-tip"), null);
+
+  // Recording into an editable Chrome field -> pulsing blue target-ready + "Typing in Chrome".
+  await emit("dock-state", {
+    status: "recording",
+    theme: "Midnight",
+    position: "bottom",
+    idleOpacity: 0,
+    hoverButtons: false,
+    targetState: "editable",
+    targetApp: "Chrome",
+  });
+  assert.ok(w.document.querySelector(".pill-capsule.target-ready"));
+  assert.match(w.document.querySelector(".pill-live-badge.ready").textContent, /Typing in Chrome/);
+
+  // Live transcript event updates the badge cleanly while speaking.
+  await emit("live-transcript", { text: "Shipping version three tonight", chunk: "Shipping version three tonight", typed: false });
+  assert.match(w.document.querySelector(".pill-live-badge.ready").textContent, /Shipping version three tonight/);
+
+  // Recording outside a text box -> calm amber warning badge immediately.
+  await emit("dock-state", {
+    status: "recording",
+    theme: "Midnight",
+    position: "bottom",
+    targetState: "not_editable",
+    targetApp: "Desktop",
+  });
+  assert.ok(w.document.querySelector(".pill-capsule.target-none"));
+  assert.match(w.document.querySelector(".pill-live-badge.warn").textContent, /No text field · will copy/);
+});
+
+test("dictation shows caret beacon, passes targetHwnd, and avoids double-pasting alreadyTyped phrases", async (t) => {
+  const hw = {
+    platform: "windows",
+    arch: "x86_64",
+    free: 5e9,
+    ram: 16 * 2 ** 30,
+    cores: 8,
+    ready: ["tiny"],
+    engines: { vulkan: false, vulkanLarge: false, qwen: false, ffmpeg: true },
+    devices: [],
+    drives: [],
+    legacyAvailable: false,
+    models: [{ id: "tiny", name: "Whisper Tiny", file: "ggml-tiny.bin", note: "", ram: 4, bytes: 1 }],
+  };
+  const { w, calls, emit } = await setup(t, {
+    storage: { model: "tiny" },
+    hw,
+    transcript: "First phrase already typed second phrase at the end",
+    finish: () => ({
+      seconds: 7,
+      hasVideo: false,
+      preTranscribed: "First phrase already typed",
+      alreadyTyped: "First phrase already typed",
+    }),
+  });
+  w.document.hasFocus = () => false;
+  await wait(40);
+
+  await emit("dock-action", "dictate");
+  assert.ok(
+    calls.some(([n, a]) => n === "caret_indicator" && a.visible === true && a.x === 400 && a.y === 260),
+    "Should show pulsing caret indicator when editable caret rect is available",
+  );
+  await emit("dock-action", "dictate");
+
+  const pasteCall = calls.filter(([n]) => n === "paste_text").at(-1);
+  assert.ok(pasteCall, "Should paste remaining untyped tail");
+  assert.equal(pasteCall[1].text, "second phrase at the end");
+  assert.equal(pasteCall[1].targetHwnd, 101);
+  assert.ok(
+    calls.filter(([n]) => n === "caret_indicator").at(-1)[1].visible === false,
+    "Should hide caret indicator after paste",
+  );
+});
+
+test("in-app updater checks for updates, shows Update now banner, snoozes and installs cleanly", async (t) => {
+  const available = {
+    currentVersion: "0.3.0",
+    version: "0.3.1",
+    tagName: "v0.3.1",
+    releaseNotes: "Bug fixes and speedups",
+    assetName: "WhisperLM-Setup.exe",
+    downloadUrl: "https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.1/WhisperLM-Setup.exe",
+    sizeBytes: 25_000_000,
+    sha256: "abc123",
+    htmlUrl: "https://github.com/sha-git-dev/whisper-lm/releases/tag/v0.3.1",
+    canAutoInstall: true,
+  };
+  const { w, calls, click } = await setup(t, {
+    updateInfo: available,
+  });
+
+  // Manual check in Settings immediately reveals the Update banner & Update button.
+  await click("Check for updates");
+  assert.ok(w.document.querySelector(".update-banner"), "Update banner should show");
+  assert.match(w.document.querySelector(".update-banner").textContent, /v0\.3\.1 is available/);
+
+  // Clicking Later snoozes the banner while keeping the Update button inside Settings.
+  await click("Later");
+  assert.equal(w.document.querySelector(".update-banner"), null);
+  assert.match(w.document.querySelector(".update-card").textContent, /Update to v0\.3\.1/);
+
+  // Clicking Update triggers install_update with the verified release metadata.
+  await click("Update to v0.3.1");
+  const installCall = calls.find(([n]) => n === "install_update");
+  assert.ok(installCall, "install_update should be invoked");
+  assert.equal(installCall[1].info.version, "0.3.1");
 });

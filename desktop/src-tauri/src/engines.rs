@@ -421,17 +421,20 @@ pub fn ffmpeg() -> Command {
 }
 
 pub fn ffmpeg_available() -> bool {
-    let mut cmd = ffmpeg();
-    cmd.arg("-version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    cmd.status().is_ok_and(|s| s.success())
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let mut cmd = ffmpeg();
+        cmd.arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        cmd.status().is_ok_and(|s| s.success())
+    })
 }
 
 /// Wayland keeps the screen away from programs like FFmpeg.

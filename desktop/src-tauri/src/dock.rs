@@ -18,6 +18,14 @@ const CANVAS_V: (f64, f64) = (300.0, 190.0); // right dock (w, h)
 const EDGE_MARGIN: f64 = 8.0;
 const ACTIVE_THICK: f64 = 34.0;
 
+fn default_idle_opacity() -> u8 {
+    100
+}
+
+fn default_hover_buttons() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DockState {
@@ -30,6 +38,16 @@ pub struct DockState {
     pub hotkey_label: String,
     #[serde(default)]
     pub message: String,
+    #[serde(default = "default_idle_opacity")]
+    pub idle_opacity: u8,
+    #[serde(default = "default_hover_buttons")]
+    pub hover_buttons: bool,
+    #[serde(default)]
+    pub target_state: String, // "editable" | "not_editable" | "unknown" | ""
+    #[serde(default)]
+    pub target_app: String,
+    #[serde(default)]
+    pub live_preview: String,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +55,8 @@ struct DockMeta {
     position: String,
     status: String,
     meeting_active: bool,
+    idle_opacity: u8,
+    hover_buttons: bool,
     hovered: bool,
     dragging: bool,
     visible: bool,
@@ -54,6 +74,8 @@ impl Default for DockMeta {
             position: "bottom".to_owned(),
             status: "idle".to_owned(),
             meeting_active: false,
+            idle_opacity: 100,
+            hover_buttons: true,
             hovered: false,
             dragging: false,
             visible: false,
@@ -91,25 +113,37 @@ fn anchor_local(right: bool) -> (f64, f64) {
 }
 
 /// Interactive hit rectangle in logical canvas coordinates (left, top, right, bottom).
-/// Matches FlowPillWidget's idle capsule + 10px hit pad, expanded when hovered/active/busy.
-fn interactive_rect(right: bool, status: &str, hovered: bool) -> (f64, f64, f64, f64) {
+/// Returns an empty rect `(0, 0, 0, 0)` when invisible & click-through at idle (`idle_opacity == 0 && !hover_buttons`).
+fn interactive_rect_for(
+    right: bool,
+    status: &str,
+    hovered: bool,
+    idle_opacity: u8,
+    hover_buttons: bool,
+) -> (f64, f64, f64, f64) {
     let (ax, ay) = anchor_local(right);
-    if hovered && status == "idle" {
-        if right {
-            // Hover controls (vertical mic 34x50 + gap 6 + rec 30x30 = 86 tall) + tooltip to the left
-            (ax - 175.0, ay - 54.0, ax + 24.0, ay + 54.0)
-        } else {
-            // Hover controls (horizontal mic 50x34 + gap 6 + rec 30x30 = 86 wide) + tooltip above
-            (ax - 110.0, ay - 62.0, ax + 110.0, ay + 24.0)
+    if status == "idle" {
+        if idle_opacity == 0 && !hover_buttons {
+            return (0.0, 0.0, 0.0, 0.0);
         }
-    } else if status == "idle" {
-        // Tiny 46x10 capsule with generous 12px hit pad so it's effortless to hover
-        if right {
-            (ax - 18.0, ay - 35.0, ax + 18.0, ay + 35.0)
-        } else {
-            (ax - 35.0, ay - 18.0, ax + 35.0, ay + 18.0)
+        if hovered && hover_buttons {
+            if right {
+                // Hover controls (vertical mic 34x50 + gap 6 + rec 30x30 = 86 tall) + tooltip to the left
+                return (ax - 175.0, ay - 54.0, ax + 24.0, ay + 54.0);
+            } else {
+                // Hover controls (horizontal mic 50x34 + gap 6 + rec 30x30 = 86 wide) + tooltip above
+                return (ax - 110.0, ay - 62.0, ax + 110.0, ay + 24.0);
+            }
         }
-    } else if status == "recording" || status == "busy" {
+        // Minimal capsule hit area (tighter when hover buttons are off so it stays unobtrusive)
+        let (along, across) = if hover_buttons { (35.0, 18.0) } else { (27.0, 11.0) };
+        return if right {
+            (ax - across, ay - along, ax + across, ay + along)
+        } else {
+            (ax - along, ay - across, ax + along, ay + across)
+        };
+    }
+    if status == "recording" || status == "busy" {
         if right {
             (ax - 24.0, ay - 56.0, ax + 24.0, ay + 56.0)
         } else {
@@ -129,6 +163,11 @@ fn interactive_rect(right: bool, status: &str, hovered: bool) -> (f64, f64, f64,
             (ax - 105.0, ay - 22.0, ax + 105.0, ay + 22.0)
         }
     }
+}
+
+#[cfg(test)]
+fn interactive_rect(right: bool, status: &str, hovered: bool) -> (f64, f64, f64, f64) {
+    interactive_rect_for(right, status, hovered, 100, true)
 }
 
 fn geometry(origin: (i32, i32), size: (u32, u32), scale: f64, right: bool) -> (i32, i32, u32, u32) {
@@ -430,8 +469,16 @@ fn start_cursor_watcher(app: AppHandle) {
             let right = snap.position == "right";
             let lx = (cx - snap.origin.0) as f64 / snap.scale.max(0.5);
             let ly = (cy - snap.origin.1) as f64 / snap.scale.max(0.5);
-            let (x0, y0, x1, y1) = interactive_rect(right, &snap.status, snap.hovered);
-            let inside = snap.dragging || (lx >= x0 && lx <= x1 && ly >= y0 && ly <= y1);
+            let (x0, y0, x1, y1) = interactive_rect_for(
+                right,
+                &snap.status,
+                snap.hovered,
+                snap.idle_opacity,
+                snap.hover_buttons,
+            );
+            let has_hit_zone = x1 > x0 && y1 > y0;
+            let inside = snap.dragging
+                || (has_hit_zone && lx >= x0 && lx <= x1 && ly >= y0 && ly <= y1);
 
             if inside != snap.interactive {
                 win32_dock::set_click_through(&dock, !inside);
@@ -525,13 +572,18 @@ fn shape(app: &AppHandle) {
             let (x, y) = snap.origin;
             window.move_((x as f64 / snap.scale) as i32, (y as f64 / snap.scale) as i32);
         }
-        let (x0, y0, x1, y1) =
-            interactive_rect(snap.position == "right", &snap.status, snap.hovered);
+        let (x0, y0, x1, y1) = interactive_rect_for(
+            snap.position == "right",
+            &snap.status,
+            snap.hovered,
+            snap.idle_opacity,
+            snap.hover_buttons,
+        );
         let area = cairo::RectangleInt::new(
             x0 as i32,
             y0 as i32,
-            (x1 - x0) as i32,
-            (y1 - y0) as i32,
+            (x1 - x0).max(0.0) as i32,
+            (y1 - y0).max(0.0) as i32,
         );
         window.input_shape_combine_region(Some(&cairo::Region::create_rectangle(&area)));
     });
@@ -599,8 +651,16 @@ fn start_cursor_watcher(app: AppHandle) {
             } else {
                 ((cx - snap.origin.0 as f64) / snap.scale, (cy - snap.origin.1 as f64) / snap.scale)
             };
-            let (x0, y0, x1, y1) = interactive_rect(right, &snap.status, snap.hovered);
-            let inside = snap.dragging || (lx >= x0 && lx <= x1 && ly >= y0 && ly <= y1);
+            let (x0, y0, x1, y1) = interactive_rect_for(
+                right,
+                &snap.status,
+                snap.hovered,
+                snap.idle_opacity,
+                snap.hover_buttons,
+            );
+            let has_hit_zone = x1 > x0 && y1 > y0;
+            let inside = snap.dragging
+                || (has_hit_zone && lx >= x0 && lx <= x1 && ly >= y0 && ly <= y1);
             if inside != snap.interactive {
                 #[cfg(target_os = "macos")]
                 let _ = dock.set_ignore_cursor_events(!inside);
@@ -608,7 +668,11 @@ fn start_cursor_watcher(app: AppHandle) {
                     g.interactive = inside;
                 }
             }
-            let part = hover_part(right, &snap.status, snap.hovered, lx, ly);
+            let part = if snap.hover_buttons {
+                hover_part(right, &snap.status, snap.hovered, lx, ly)
+            } else {
+                ""
+            };
             if part != last_part && !snap.dragging {
                 last_part = part;
                 let _ = app.emit_to("dock", "dock-hover", part);
@@ -968,18 +1032,39 @@ pub fn dock_status(app: AppHandle, status: String) -> Result<()> {
 #[tauri::command]
 pub fn dock_state(app: AppHandle, state: DockState) -> Result<()> {
     let mut became_active = false;
+    let mut force_pass_through = false;
     if let Ok(mut g) = meta().lock() {
         became_active = g.visible && g.position != "off" && g.status != state.status;
         g.status = state.status.clone();
         g.meeting_active = state.meeting_active;
+        g.idle_opacity = state.idle_opacity.min(100);
+        g.hover_buttons = state.hover_buttons;
+        if !g.hover_buttons {
+            g.hovered = false;
+        }
+        if g.status == "idle" && g.idle_opacity == 0 && !g.hover_buttons && !g.dragging {
+            g.interactive = false;
+            force_pass_through = true;
+        }
     }
     #[cfg(target_os = "windows")]
-    if became_active {
-        if let Some(dock) = app.get_webview_window("dock") {
+    if let Some(dock) = app.get_webview_window("dock") {
+        if force_pass_through {
+            win32_dock::set_click_through(&dock, true);
+        }
+        if became_active {
             win32_dock::ensure_topmost(&dock);
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    if force_pass_through {
+        if let Some(dock) = app.get_webview_window("dock") {
+            let _ = dock.set_ignore_cursor_events(true);
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = (became_active, force_pass_through);
+    #[cfg(target_os = "macos")]
     let _ = became_active;
     #[cfg(target_os = "linux")]
     shape(&app);
@@ -987,7 +1072,8 @@ pub fn dock_state(app: AppHandle, state: DockState) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn quit_preview(app: AppHandle) {
+pub fn quit_app(app: AppHandle) {
+    crate::caret::hide();
     crate::audio::restore_mute();
     crate::servers::stop_all();
     app.exit(0);
@@ -1026,6 +1112,20 @@ mod tests {
         let (hx0, hy0, hx1, hy1) = interactive_rect(false, "idle", true);
         assert!((ix1 - ix0) < (hx1 - hx0));
         assert!((iy1 - iy0) < (hy1 - hy0));
+    }
+
+    #[test]
+    fn zero_opacity_without_hover_buttons_is_fully_click_through_at_idle() {
+        assert_eq!(interactive_rect_for(false, "idle", false, 0, false), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(interactive_rect_for(false, "idle", true, 0, false), (0.0, 0.0, 0.0, 0.0));
+        // Still becomes interactive when recording or showing copy prompt.
+        let (rx0, ry0, rx1, ry1) = interactive_rect_for(false, "recording", false, 0, false);
+        assert!(rx1 > rx0 && ry1 > ry0);
+        // Without hover buttons, hovering at non-zero opacity does not expand the rect.
+        assert_eq!(
+            interactive_rect_for(false, "idle", false, 50, false),
+            interactive_rect_for(false, "idle", true, 50, false)
+        );
     }
 
     #[test]

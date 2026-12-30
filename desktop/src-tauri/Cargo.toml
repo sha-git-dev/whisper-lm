@@ -1,6 +1,6 @@
 [package]
 name = "whisperlm-desktop"
-version = "0.3.0-preview.7"
+version = "0.3.0"
 edition = "2021"
 
 [build-dependencies]
@@ -31,9 +31,12 @@ block2 = "0.6"
 enigo = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
 ] }

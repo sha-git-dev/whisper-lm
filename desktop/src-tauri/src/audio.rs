@@ -9,7 +9,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Stdio},
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -21,6 +24,17 @@ const LIMIT: usize = 30 * 60;
 pub struct CaptureOutput {
     pub samples: Vec<f32>,
     pub video_temp: Option<PathBuf>,
+    pub live: crate::live::LiveSummary,
+}
+
+static LIVE_PEAK: AtomicU32 = AtomicU32::new(0);
+
+pub fn live_peak() -> f32 {
+    f32::from_bits(LIVE_PEAK.load(Ordering::Relaxed))
+}
+
+fn set_live_peak(peak: f32) {
+    LIVE_PEAK.store(peak.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
 struct Session {
@@ -540,6 +554,7 @@ fn capture(
     screen_target: Option<crate::capture::CaptureTarget>,
     mute_background: bool,
     mute_delay_ms: u64,
+    live_config: Option<crate::live::LiveConfig>,
     stop: mpsc::Receiver<()>,
     started: mpsc::Sender<()>,
 ) -> Result<CaptureOutput> {
@@ -596,6 +611,14 @@ fn capture(
     #[cfg(not(target_os = "windows"))]
     let _ = (should_mute, mute_delay_ms);
 
+    let live_buf = (!include_system && !record_screen && live_config.is_some())
+        .then(|| Arc::new(Mutex::new(Vec::<f32>::new())));
+    let live_worker = match (&live_buf, live_config) {
+        (Some(buf), Some(cfg)) => crate::live::LiveWorker::try_start(app.clone(), buf.clone(), cfg),
+        _ => None,
+    };
+
+    set_live_peak(0.0);
     crate::indicator(&app, true);
     started.send(()).map_err(err)?;
 
@@ -607,6 +630,7 @@ fn capture(
     let mut converter = Converter::new(rate)?;
     let mut frames = 0;
     let mut level_at = 0;
+    let mut synced_16k = 0usize;
     while frames < rate * LIMIT && matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(chunk) => {
@@ -614,16 +638,34 @@ fn capture(
                 frames += chunk.len();
                 if frames >= level_at {
                     let peak = chunk.iter().map(|s| s.abs()).fold(0f32, f32::max);
+                    set_live_peak(peak);
                     let _ = app.emit("level", peak);
                     level_at = frames + rate / 16;
                 }
                 converter.push(&chunk)?;
+                if let (Some(buf), true) = (&live_buf, live_worker.is_some()) {
+                    let ready_slice = converter.ready_samples();
+                    if ready_slice.len() > synced_16k {
+                        if let Ok(mut guard) = buf.lock() {
+                            guard.extend_from_slice(&ready_slice[synced_16k..]);
+                        }
+                        synced_16k = ready_slice.len();
+                    }
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(_) => return Err("Microphone disconnected.".into()),
+            Err(_) => {
+                set_live_peak(0.0);
+                if let Some(w) = live_worker {
+                    let _ = w.finish();
+                }
+                return Err("Microphone disconnected.".into());
+            }
         }
     }
+    set_live_peak(0.0);
     drop(input);
+    let live = live_worker.map(|w| w.finish()).unwrap_or_default();
     let mut samples = converter.finish()?;
     #[cfg(target_os = "linux")]
     if let Some(sound) = loopback {
@@ -647,6 +689,7 @@ fn capture(
     Ok(CaptureOutput {
         samples,
         video_temp,
+        live,
     })
 }
 
@@ -659,6 +702,7 @@ pub async fn start(
     screen_target: Option<crate::capture::CaptureTarget>,
     mute_background: Option<bool>,
     mute_delay_ms: Option<u64>,
+    live_config: Option<crate::live::LiveConfig>,
 ) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
         start_worker(
@@ -669,6 +713,7 @@ pub async fn start(
             screen_target,
             mute_background.unwrap_or(false),
             mute_delay_ms.unwrap_or(0),
+            live_config,
         )
     })
     .await
@@ -683,6 +728,7 @@ fn start_worker(
     screen_target: Option<crate::capture::CaptureTarget>,
     mute_background: bool,
     mute_delay_ms: u64,
+    live_config: Option<crate::live::LiveConfig>,
 ) -> Result<()> {
     let mut live = LIVE.lock().map_err(err)?;
     if live.is_some() {
@@ -703,9 +749,11 @@ fn start_worker(
             screen_target,
             mute_background,
             mute_delay_ms,
+            live_config,
             rx,
             tx,
         );
+        set_live_peak(0.0);
         crate::indicator(&app, false);
         let _ = app.emit("capture-ended", ());
         result
@@ -901,6 +949,10 @@ impl Converter {
         self.pending.drain(..(self.pending.len() / n * n));
         Ok(())
     }
+    fn ready_samples(&self) -> &[f32] {
+        &self.samples
+    }
+
     fn finish(mut self) -> Result<Vec<f32>> {
         if self.rate != RATE {
             let target = self.length * RATE / self.rate;

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "WhisperLM Preview",
-  "version": "0.3.0-preview.7",
-  "identifier": "app.whisperlm.preview",
+  "productName": "WhisperLM",
+  "version": "0.3.0",
+  "identifier": "app.whisperlm",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
@@ -12,11 +12,12 @@
   "app": {
     "windows": [
       {
-        "title": "WhisperLM Preview",
+        "title": "WhisperLM",
         "width": 1080,
         "height": 780,
         "minWidth": 480,
         "minHeight": 530,
+        "visible": false,
         "backgroundThrottling": "disabled"
       }
     ],

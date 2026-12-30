@@ -241,25 +241,25 @@
         </figure>
       </section>
 
-      <!-- RUST PREVIEW -->
+      <!-- RUST RELEASE -->
       <section class="section" id="rust">
         <div class="section-header reveal">
           <h2 class="section-title">Now built in Rust.</h2>
           <p class="section-desc">
-            The new WhisperLM is a small Rust app for Windows, Mac and Linux, with four designs to choose from. It's a
-            preview: it installs next to the version you have and doesn't change its data.
+            WhisperLM v0.3.0 is a fast, lightweight Rust app for Windows, Mac and Linux, with four designs, silent
+            launch at startup, automatic in-app updates, a pulsing cursor indicator, and a stealth floating bar you can fade all the way to 0%.
           </p>
           <div class="rust-cta">
-            <a href="https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Preview-Setup.exe" class="btn-pill btn-primary btn-lg">Download for Windows</a>
-            <a href="https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Apple-chip.dmg" class="btn-pill btn-primary btn-lg">Download for Mac</a>
-            <a href="https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.deb" class="btn-pill btn-primary btn-lg">Download for Linux</a>
+            <a href="https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Setup.exe" class="btn-pill btn-primary btn-lg">Download for Windows</a>
+            <a href="https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Mac-Apple-chip.dmg" class="btn-pill btn-primary btn-lg">Download for Mac</a>
+            <a href="https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Linux.deb" class="btn-pill btn-primary btn-lg">Download for Linux</a>
           </div>
           <p class="rust-files">
             Mac: for Apple chips (M1 or newer), or get the
-            <a href="https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Mac-Intel.dmg">Intel version</a>. Needs macOS 13 or newer.
+            <a href="https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Mac-Intel.dmg">Intel version</a>. Needs macOS 13 or newer.
             <a href="#mac-help">How to open it</a>.<br />
             Linux: for Ubuntu and Debian, or get the
-            <a href="https://github.com/sha-git-dev/whisper-lm/releases/download/v0.3.0-preview.6/WhisperLM-Linux.AppImage">AppImage</a> for other systems. <a href="https://github.com/sha-git-dev/whisper-lm/releases/tag/v0.3.0-preview.6" target="_blank" rel="noopener">Release notes</a>
+            <a href="https://github.com/sha-git-dev/whisper-lm/releases/latest/download/WhisperLM-Linux.AppImage">AppImage</a> for other systems. <a href="https://github.com/sha-git-dev/whisper-lm/releases/latest" target="_blank" rel="noopener">Release notes</a>
           </p>
         </div>
 
@@ -270,7 +270,7 @@
             <button type="button" class="coin-tab" data-look="comic" aria-pressed="false">Comic</button>
             <button type="button" class="coin-tab" data-look="paper" aria-pressed="false">Paper</button>
           </div>
-          <img id="lookShot" class="rust-shot" src="rust/midnight.webp" width="1770" height="1140" loading="lazy" decoding="async" alt="The WhisperLM Rust preview in its Midnight design: word count, a 30-day chart and today's dictations" />
+          <img id="lookShot" class="rust-shot" src="rust/midnight.webp" width="1770" height="1140" loading="lazy" decoding="async" alt="WhisperLM in its Midnight design: word count, a 30-day chart and today's dictations" />
         </div>
 
         <div class="bento-grid">
@@ -311,8 +311,7 @@
         </div>
 
         <p class="rust-note reveal">
-          Not in the preview yet: noticing calls by itself, telling speakers apart, and transcribing while you're still
-          talking. Keep the <a href="#download">current version</a> for those.
+          Upgrading from an earlier preview copies your models, recordings, dictionary, and history automatically.
         </p>
       </section>
 
@@ -595,10 +594,10 @@
           <details class="faq-item">
             <summary>Which version should I download?</summary>
             <p>
-              For everyday use, take the <a href="#download">current version</a>. It does everything on this page except what
-              is listed under <a href="#rust">Now built in Rust</a>. The Rust preview is newer, runs on Mac and Linux too, and is still missing a few
-              things. You can have both, and the preview can copy over your dictionary and history without changing them. If
-              you run both at once, give them different shortcuts.
+              Download the <a href="#rust">WhisperLM v0.3.0</a> release for Windows, Mac, or Linux. It includes Vulkan GPU
+              and Apple Metal acceleration, silent launch at startup, a pulsing cursor indicator, stealth floating bar
+              opacity, screen/app meeting recording, and live background pre-transcription. If you already used an earlier
+              WhisperLM install, you can copy over your dictionary and history with one click in Settings.
             </p>
           </details>
           <details class="faq-item">
@@ -608,9 +607,8 @@
           <details class="faq-item">
             <summary>Does it work on Mac or Linux?</summary>
             <p>
-              Yes, both, with the <a href="#rust">Rust preview</a>. It runs on macOS 13 or newer with an Apple or an Intel
-              chip, and on 64-bit Linux such as Ubuntu 22.04 or Debian 12. These versions are new and have only been tested
-              on GitHub's computers so far, so expect a rough edge or two. The current version is for Windows only.
+              Yes, both, with <a href="#rust">WhisperLM v0.3.0</a>. It runs on macOS 13 or newer with an Apple or an Intel
+              chip, and on 64-bit Linux such as Ubuntu 22.04 or Debian 12.
             </p>
           </details>
           <details class="faq-item">

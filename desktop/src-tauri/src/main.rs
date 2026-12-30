@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod audio;
 mod capture;
+mod caret;
 mod dock;
 mod engines;
 mod hotkeys;
@@ -8,11 +9,15 @@ mod hotkeys;
 mod instance;
 #[cfg(target_os = "linux")]
 mod linux;
+mod live;
 #[cfg(target_os = "macos")]
 mod mac;
+mod migrate;
 mod models;
 mod servers;
+mod startup;
 mod sync;
+mod updater;
 
 use serde::Serialize;
 use std::{
@@ -42,6 +47,7 @@ pub fn data(app: &AppHandle) -> Result<PathBuf> {
 struct StagedClip {
     samples: Arc<Vec<f32>>,
     video_temp: Option<PathBuf>,
+    live: live::LiveSummary,
 }
 
 static CLIP: Mutex<Option<StagedClip>> = Mutex::new(None);
@@ -51,6 +57,10 @@ static CLIP: Mutex<Option<StagedClip>> = Mutex::new(None);
 struct StagedInfo {
     seconds: f64,
     has_video: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pre_transcribed: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    already_typed: String,
 }
 
 fn clear_staged_locked(slot: &mut Option<StagedClip>) {
@@ -61,7 +71,11 @@ fn clear_staged_locked(slot: &mut Option<StagedClip>) {
     }
 }
 
-fn stage(samples: Vec<f32>, video_temp: Option<PathBuf>) -> Result<StagedInfo> {
+fn stage(
+    samples: Vec<f32>,
+    video_temp: Option<PathBuf>,
+    live: live::LiveSummary,
+) -> Result<StagedInfo> {
     if samples.len() < 4000
         || samples.iter().any(|v| !v.is_finite())
         || !samples.iter().any(|v| v.abs() > 0.0005)
@@ -73,20 +87,28 @@ fn stage(samples: Vec<f32>, video_temp: Option<PathBuf>) -> Result<StagedInfo> {
     }
     let seconds = samples.len() as f64 / 16000.;
     let has_video = video_temp.as_ref().is_some_and(|p| p.is_file());
+    let pre_transcribed = live.pre_transcribed.clone();
+    let already_typed = live.already_typed.clone();
     let mut guard = CLIP.lock().map_err(err)?;
     clear_staged_locked(&mut guard);
     *guard = Some(StagedClip {
         samples: Arc::new(samples),
         video_temp,
+        live,
     });
-    Ok(StagedInfo { seconds, has_video })
+    Ok(StagedInfo {
+        seconds,
+        has_video,
+        pre_transcribed,
+        already_typed,
+    })
 }
 
-fn clip_samples() -> Result<Arc<Vec<f32>>> {
+fn clip_snapshot() -> Result<(Arc<Vec<f32>>, live::LiveSummary)> {
     CLIP.lock()
         .map_err(err)?
         .as_ref()
-        .map(|c| c.samples.clone())
+        .map(|c| (c.samples.clone(), c.live.clone()))
         .ok_or_else(|| "Record or import audio first.".into())
 }
 
@@ -94,7 +116,7 @@ fn clip_samples() -> Result<Arc<Vec<f32>>> {
 async fn finish() -> Result<StagedInfo> {
     tauri::async_runtime::spawn_blocking(|| {
         let captured = audio::stop()?;
-        stage(captured.samples, captured.video_temp)
+        stage(captured.samples, captured.video_temp, captured.live)
     })
     .await
     .map_err(err)?
@@ -116,7 +138,7 @@ async fn import_wav() -> Result<Option<StagedInfo>> {
     };
     tauri::async_runtime::spawn_blocking(move || {
         let (samples, video_temp) = audio::read_media_file(file.path())?;
-        stage(samples, video_temp).map(Some)
+        stage(samples, video_temp, live::LiveSummary::default()).map(Some)
     })
     .await
     .map_err(err)?
@@ -144,32 +166,91 @@ async fn transcribe(
     if !matches!(language.as_str(), "en" | "ar" | "auto") {
         return Err("Unsupported language.".into());
     }
-    let samples = clip_samples()?;
+    let (samples, live_summary) = clip_snapshot()?;
     let ar_mode = arabic_mode.unwrap_or_else(|| "arabic_script".into());
     let key = api_key.or(groq_key).unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        let text = match model.as_str() {
-            "gemini" | "openai" | "groq" | "groq-large" | "custom" => {
-                if !allow_upload {
-                    return Err("Approve this upload first.".into());
+        let run_transcribe = |audio_slice: &[f32], extra_context: &str| -> Result<String> {
+            match model.as_str() {
+                "gemini" | "openai" | "groq" | "groq-large" | "custom" => {
+                    if !allow_upload {
+                        return Err("Approve this upload first.".into());
+                    }
+                    engines::hosted(
+                        &model,
+                        audio::encode(audio_slice)?,
+                        &key,
+                        &language,
+                        &words,
+                        custom_api.as_ref(),
+                    )
                 }
-                engines::hosted(
-                    &model,
-                    audio::encode(&samples)?,
-                    &key,
-                    &language,
-                    &words,
-                    custom_api.as_ref(),
-                )?
-            }
-            "vulkan" | "vulkan-large" => {
-                engines::vulkan(&model, &samples, &language, &ar_mode, &words)?
-            }
-            _ => {
-                let prompt = models::build_whisper_prompt(&language, &ar_mode, &words);
-                models::local(&data(&app)?, &model, &samples, &language, &prompt)?
+                "vulkan" | "vulkan-large" => {
+                    if extra_context.is_empty() {
+                        engines::vulkan(&model, audio_slice, &language, &ar_mode, &words)
+                    } else {
+                        let base = models::build_whisper_prompt(&language, &ar_mode, &words);
+                        let tail_ctx: String = extra_context
+                            .chars()
+                            .rev()
+                            .take(180)
+                            .collect::<String>()
+                            .chars()
+                            .rev()
+                            .collect();
+                        let prompt = format!("{base} {tail_ctx}");
+                        let wav = audio::encode(audio_slice)?;
+                        if let Some(mp) = servers::vulkan_model_path(&model) {
+                            servers::transcribe_via_vulkan_server(&mp, wav, &language, &prompt)
+                        } else {
+                            engines::vulkan(&model, audio_slice, &language, &ar_mode, &words)
+                        }
+                    }
+                }
+                _ => {
+                    let base = models::build_whisper_prompt(&language, &ar_mode, &words);
+                    let prompt = if extra_context.is_empty() {
+                        base
+                    } else {
+                        let tail_ctx: String = extra_context
+                            .chars()
+                            .rev()
+                            .take(180)
+                            .collect::<String>()
+                            .chars()
+                            .rev()
+                            .collect();
+                        format!("{base} {tail_ctx}")
+                    };
+                    models::local(&data(&app)?, &model, audio_slice, &language, &prompt)
+                }
             }
         };
+
+        let is_hosted = matches!(
+            model.as_str(),
+            "gemini" | "openai" | "groq" | "groq-large" | "custom"
+        );
+        let text = if !is_hosted
+            && live_summary.consumed_samples > 0
+            && !live_summary.pre_transcribed.is_empty()
+        {
+            let tail_start = live_summary.consumed_samples.min(samples.len());
+            let tail = &samples[tail_start..];
+            let has_tail_speech =
+                tail.len() >= 2400 && tail.iter().any(|v| v.abs() > 0.002);
+            if has_tail_speech {
+                match run_transcribe(tail, &live_summary.pre_transcribed) {
+                    Ok(t) => live::join_transcript_parts(&live_summary.pre_transcribed, &t),
+                    Err(_) => run_transcribe(&samples, "")?,
+                }
+            } else {
+                live_summary.pre_transcribed.clone()
+            }
+        } else {
+            run_transcribe(&samples, "")?
+        };
+
         if text.trim().is_empty() {
             return Err("No speech detected. Try a different language or model.".into());
         }
@@ -330,9 +411,13 @@ fn request_permission(kind: String) {
 }
 
 #[tauri::command]
-async fn paste_text(text: String, restore_clipboard: Option<bool>) -> Result<hotkeys::PasteOutcome> {
+async fn paste_text(
+    text: String,
+    restore_clipboard: Option<bool>,
+    target_hwnd: Option<isize>,
+) -> Result<hotkeys::PasteOutcome> {
     tauri::async_runtime::spawn_blocking(move || {
-        hotkeys::paste_text_at_cursor(&text, restore_clipboard.unwrap_or(true))
+        hotkeys::paste_text_at_cursor(&text, restore_clipboard.unwrap_or(true), target_hwnd)
     })
     .await
     .map_err(err)
@@ -385,9 +470,9 @@ pub fn indicator(app: &AppHandle, active: bool) {
         };
         let _ = tray.set_icon(icon);
         let _ = tray.set_tooltip(Some(if active {
-            "WhisperLM Preview is recording"
+            "WhisperLM is recording"
         } else {
-            "WhisperLM Preview"
+            "WhisperLM"
         }));
     }
 }
@@ -448,6 +533,7 @@ fn show_main(app: &AppHandle) {
 }
 
 fn main() {
+    let silent_startup = std::env::args().any(|a| a == "--startup");
     #[cfg(target_os = "linux")]
     {
         let toggle = std::env::args().any(|a| a == "--toggle");
@@ -460,42 +546,73 @@ fn main() {
     if instance::tell_running() {
         return;
     }
+    // Migrate existing Preview models, recordings, and WebView storage before Tauri initializes WebView.
+    migrate::migrate_preview_if_needed();
+
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             let folder = data(app.handle()).map_err(std::io::Error::other)?;
             let lock = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(folder.join("preview.lock"))?;
+                .open(folder.join("whisperlm.lock"))?;
             if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
                 app.handle().exit(0);
                 return Ok(());
             }
             app.manage(lock);
             servers::set_data_dir(folder);
+            // Begin GPU probing immediately in the background so engine warmup never waits on boot.
+            std::thread::spawn(|| {
+                let _ = servers::detect_vulkan_gpu();
+            });
             #[cfg(target_os = "linux")]
             linux::listen(app.handle().clone(), show_main);
             #[cfg(windows)]
             instance::listen(app.handle().clone(), show_main);
             dock::create(app.handle())?;
 
+            if !silent_startup {
+                show_main(app.handle());
+            }
+
             let open_item = MenuItemBuilder::with_id("open", "Open WhisperLM").build(app)?;
             let dictate_item =
                 MenuItemBuilder::with_id("dictate", "Start / Stop Dictation").build(app)?;
             let dock_item = MenuItemBuilder::with_id("move_dock", "Switch Dock Edge").build(app)?;
-            let quit_item = MenuItemBuilder::with_id("quit", "Quit WhisperLM Preview").build(app)?;
+            let startup_on = startup::current_status().enabled;
+            let startup_item = MenuItemBuilder::with_id(
+                "startup_toggle",
+                if startup_on {
+                    "Launch at Startup ✓"
+                } else {
+                    "Launch at Startup"
+                },
+            )
+            .build(app)?;
+            let startup_item_cb = startup_item.clone();
+            let update_item =
+                MenuItemBuilder::with_id("check_updates", "Check for Updates").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "Quit WhisperLM").build(app)?;
             let tray_menu = MenuBuilder::new(app)
-                .items(&[&open_item, &dictate_item, &dock_item, &quit_item])
+                .items(&[
+                    &open_item,
+                    &dictate_item,
+                    &dock_item,
+                    &startup_item,
+                    &update_item,
+                    &quit_item,
+                ])
                 .build()?;
 
             if let Some(icon) = app.default_window_icon() {
                 tauri::tray::TrayIconBuilder::with_id("mic")
                     .icon(icon.clone())
-                    .tooltip("WhisperLM Preview")
+                    .tooltip("WhisperLM")
                     .menu(&tray_menu)
                     .show_menu_on_left_click(false)
-                    .on_menu_event(|app, event| match event.id().as_ref() {
+                    .on_menu_event(move |app, event| match event.id().as_ref() {
                         "open" => show_main(app),
                         "dictate" => {
                             let _ = app.emit_to("main", "dock-action", "dictate");
@@ -503,7 +620,23 @@ fn main() {
                         "move_dock" => {
                             let _ = app.emit_to("main", "dock-action", "move");
                         }
+                        "startup_toggle" => {
+                            let next = !startup::current_status().enabled;
+                            if let Ok(st) = startup::set_startup_enabled(next) {
+                                let _ = startup_item_cb.set_text(if st.enabled {
+                                    "Launch at Startup ✓"
+                                } else {
+                                    "Launch at Startup"
+                                });
+                                let _ = app.emit_to("main", "startup-changed", st);
+                            }
+                        }
+                        "check_updates" => {
+                            show_main(app);
+                            let _ = app.emit_to("main", "check-updates", ());
+                        }
                         "quit" => {
+                            caret::hide();
                             audio::restore_mute();
                             servers::stop_all();
                             app.exit(0);
@@ -546,12 +679,21 @@ fn main() {
             dock::dock_drag,
             dock::dock_reset_position,
             dock::dock_menu,
-            dock::quit_preview,
+            dock::quit_app,
             capture::list_capture_targets,
             capture::foreground_app,
+            caret::caret_indicator,
             engine_status,
             warmup_engines,
             hotkeys::configure_hotkeys,
+            hotkeys::inspect_target,
+            startup::startup_status,
+            startup::set_startup_enabled,
+            startup::open_startup_settings,
+            updater::app_version,
+            updater::check_for_update,
+            updater::install_update,
+            updater::open_release_page,
             engines::edit_text,
             models::hardware,
             models::download,
@@ -578,9 +720,10 @@ fn main() {
             sync::import_legacy_data,
         ])
         .build(tauri::generate_context!())
-        .expect("Unable to start WhisperLM Preview")
+        .expect("Unable to start WhisperLM")
         .run(|_app, event| match event {
             tauri::RunEvent::Exit => {
+                caret::hide();
                 audio::restore_mute();
                 servers::stop_all();
             }
@@ -641,15 +784,20 @@ mod live_tests {
 
         // 3. Downloaded ggml-small.bin also accelerated via Vulkan GPU if present
         if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
-            let preview_dir = PathBuf::from(local_app).join("app.whisperlm.preview");
-            if preview_dir.join("ggml-small.bin").is_file() {
+            let data_dir = PathBuf::from(&local_app).join("app.whisperlm");
+            let model_dir = if data_dir.join("ggml-small.bin").is_file() {
+                data_dir
+            } else {
+                PathBuf::from(&local_app).join("app.whisperlm.preview")
+            };
+            if model_dir.join("ggml-small.bin").is_file() {
                 let t_s1 = Instant::now();
-                let _ = models::local(&preview_dir, "small", &samples, "en", "WhisperLM, Vulkan")
+                let _ = models::local(&model_dir, "small", &samples, "en", "WhisperLM, Vulkan")
                     .expect("small via vulkan #1");
                 let ms_s1 = t_s1.elapsed().as_millis();
                 let t_s2 = Instant::now();
                 let txt_s =
-                    models::local(&preview_dir, "small", &samples, "en", "WhisperLM, Vulkan")
+                    models::local(&model_dir, "small", &samples, "en", "WhisperLM, Vulkan")
                         .expect("small via vulkan #2");
                 let ms_s2 = t_s2.elapsed().as_millis();
                 println!("ggml-small on Vulkan GPU: first={ms_s1}ms, warm={ms_s2}ms -> {txt_s}");

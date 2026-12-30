@@ -40,7 +40,7 @@ kill $llama; rm -f "$out/story.gguf"
 # ---- first start
 "$app" > "$out/app.txt" 2>&1 & sleep 8; shot 0-first-start
 pkill -f "$app"; sleep 2
-data="$HOME/.local/share/app.whisperlm.preview"; mkdir -p "$data"
+data="$HOME/.local/share/app.whisperlm"; mkdir -p "$data"
 curl -fsSL -o "$data/ggml-tiny.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
 
 "$app" >> "$out/app.txt" 2>&1 & sleep 8; shot 1-started
@@ -88,6 +88,6 @@ pkill -f "$app"; sleep 1
 # ---- the other package
 chmod +x "$bundle"/appimage/*.AppImage
 APPIMAGE_EXTRACT_AND_RUN=1 "$bundle"/appimage/*.AppImage > "$out/appimage.txt" 2>&1 & sleep 12; shot 9-appimage
-check "the AppImage starts" 'xdotool search --name "^WhisperLM Preview$" >/dev/null'
+check "the AppImage starts" 'xdotool search --name "^WhisperLM$" >/dev/null'
 pkill -f whisperlm
 exit $bad

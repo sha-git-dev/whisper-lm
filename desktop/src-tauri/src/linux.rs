@@ -73,7 +73,7 @@ fn socket() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("whisperlm-preview.sock")
+        .join("whisperlm.sock")
 }
 
 /// True when WhisperLM was already running and got the message: "toggle" or "open".

@@ -336,12 +336,11 @@ mod win32 {
         }
     }
 
-    pub fn foreground_app_name() -> String {
+    pub fn friendly_app_for_hwnd(hwnd: isize) -> String {
+        if hwnd == 0 {
+            return String::new();
+        }
         unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd == 0 {
-                return String::new();
-            }
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
             if pid == 0 || pid == std::process::id() {
@@ -349,6 +348,10 @@ mod win32 {
             }
             friendly_app_name(&process_exe_name(pid))
         }
+    }
+
+    pub fn foreground_app_name() -> String {
+        unsafe { friendly_app_for_hwnd(GetForegroundWindow()) }
     }
 
     fn bitmap_to_data_uri(hdc: *mut c_void, hbmp: *mut c_void, w: i32, h: i32) -> Option<String> {
@@ -759,6 +762,11 @@ mod win32 {
 
 pub fn friendly_app(exe: &str) -> String {
     win32::friendly_app_name(exe)
+}
+
+#[cfg(target_os = "windows")]
+pub fn friendly_app_for_hwnd(hwnd: isize) -> String {
+    win32::friendly_app_for_hwnd(hwnd)
 }
 
 #[tauri::command]

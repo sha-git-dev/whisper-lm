@@ -14,9 +14,45 @@ export type CloudDrive = {
   hasBackup: boolean;
 };
 
+export type StartupStatus = {
+  supported: boolean;
+  installed: boolean;
+  enabled: boolean;
+  blockedByOs: boolean;
+  detail: string;
+};
+
+export type UpdateInfo = {
+  currentVersion: string;
+  version: string;
+  tagName: string;
+  releaseNotes: string;
+  assetName: string;
+  downloadUrl: string;
+  sizeBytes: number;
+  sha256: string;
+  htmlUrl: string;
+  canAutoInstall: boolean;
+};
+
+export type CaretRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type TargetContext = {
+  appName: string;
+  fieldState: "editable" | "not_editable" | "unknown";
+  caretRect?: CaretRect | null;
+  hwnd: number;
+};
+
 export type Hardware = {
   platform: string;
   arch: string;
+  version?: string;
   free: number;
   ram: number;
   cores: number;
@@ -39,6 +75,7 @@ export type Hardware = {
   devices?: string[];
   drives?: CloudDrive[];
   legacyAvailable?: boolean;
+  startup?: StartupStatus | null;
   models: Model[];
 };
 
@@ -85,6 +122,8 @@ export type Note = {
 export type StagedInfo = {
   seconds: number;
   hasVideo: boolean;
+  preTranscribed?: string;
+  alreadyTyped?: string;
 };
 
 export const mb = (bytes: number) => Math.ceil(bytes / 1e6) + " MB";
@@ -151,21 +190,42 @@ export function within<T>(job: Promise<T>, seconds: number, reason: string): Pro
   ]).finally(() => clearTimeout(timer));
 }
 
-export function playChime(kind: "start" | "stop" | "error") {
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
   try {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext })
         .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export function warmChime() {
+  getAudioContext();
+}
+
+export function playChime(kind: "start" | "stop" | "error") {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
     const now = ctx.currentTime;
     if (kind === "start") {
       osc.frequency.setValueAtTime(520, now);
-      osc.frequency.exponentialRampToValueAtTime(740, now + 0.075);
+      osc.frequency.exponentialRampToValueAtTime(740, now + 0.068);
     } else if (kind === "error") {
       osc.frequency.setValueAtTime(330, now);
       osc.frequency.exponentialRampToValueAtTime(220, now + 0.085);
@@ -174,13 +234,12 @@ export function playChime(kind: "start" | "stop" | "error") {
       osc.frequency.exponentialRampToValueAtTime(440, now + 0.085);
     }
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.06, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    gain.gain.exponentialRampToValueAtTime(0.06, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.12);
-    setTimeout(() => ctx.close().catch(() => {}), 200);
+    osc.stop(now + 0.11);
   } catch {
     // Ignore in environments without Web Audio (e.g. JSDOM tests).
   }

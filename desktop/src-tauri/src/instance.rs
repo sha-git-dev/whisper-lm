@@ -19,7 +19,7 @@ extern "system" {
 }
 
 fn name() -> Vec<u16> {
-    "Local\\app.whisperlm.preview.open\0".encode_utf16().collect()
+    "Local\\app.whisperlm.open\0".encode_utf16().collect()
 }
 
 /// True if another copy is running and was asked to show its window.

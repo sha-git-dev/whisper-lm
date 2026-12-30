@@ -227,6 +227,42 @@ pub fn qwen_model_path() -> Option<PathBuf> {
     })
 }
 
+pub fn resolve_vulkan_model_path(app_dir: &Path, model: &str) -> Option<PathBuf> {
+    match model {
+        "vulkan" | "vulkan-large" => vulkan_model_path(model),
+        "tiny" | "base" | "small" | "large-v3-turbo" => {
+            if whisper_server_bin().is_some() {
+                crate::models::installed_model_path(app_dir, model)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// True only when a local Vulkan GPU `whisper-server` is already loaded and warm in VRAM for `model_path`.
+pub fn is_whisper_server_warm_for(model_path: &Path) -> bool {
+    let (_, gpu) = detect_vulkan_gpu();
+    if gpu.is_empty() {
+        return false;
+    }
+    if let Ok(mut st) = state().lock() {
+        if !st.whisper_starting {
+            if let Some(mp) = st.whisper.as_mut() {
+                if mp.model_path == model_path && child_alive(mp) {
+                    return true;
+                }
+            }
+        }
+    }
+    model_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "ggml-large-v3-turbo.bin")
+        && probe_http(&format!("http://127.0.0.1:{LEGACY_WHISPER_PORT}/"), 80)
+}
+
 pub fn vulkan_model_path(kind: &str) -> Option<PathBuf> {
     match kind {
         "vulkan" => find_model_file("models/ggml-large-v3-turbo.bin"),

@@ -3,7 +3,7 @@
 # usage: setup.sh audio | allow
 set -u
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "Only for GitHub's computers."; exit 1; }
-id=app.whisperlm.preview
+id=app.whisperlm
 user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 system_db="/Library/Application Support/com.apple.TCC/TCC.db"
 case $1 in

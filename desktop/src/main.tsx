@@ -44,6 +44,9 @@ import {
   Note,
   Permissions,
   StagedInfo,
+  StartupStatus,
+  TargetContext,
+  UpdateInfo,
   clock,
   mb,
   gb,
@@ -51,6 +54,7 @@ import {
   slowHere,
   suggestions,
   playChime,
+  warmChime,
   within,
 } from "./api";
 import {
@@ -81,6 +85,17 @@ import { Home } from "./Home";
 import { MacPermissions } from "./MacPermissions";
 import coins from "./coins.json";
 import "./style.css";
+
+// WebView2 freezes requestAnimationFrame while the main window is hidden (e.g. silent --startup boot).
+if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+  const nativeRaf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+    if (typeof document !== "undefined" && document.hidden) {
+      return window.setTimeout(() => cb(performance.now()), 16);
+    }
+    return nativeRaf(cb);
+  };
+}
 
 const pages = [
   "Home",
@@ -335,6 +350,11 @@ function App() {
   const [ignored, setIgnored] = useSaved<string[]>("ignored", []);
   const [suggestEnabled, setSuggestEnabled] = useSaved("suggestEnabled", true);
   const [dockPos, setDockPos] = useSaved<"bottom" | "right" | "off">("dockPos", "bottom");
+  const [dockIdleOpacity, setDockIdleOpacity] = useSaved<number>("dockIdleOpacity", 100);
+  const [dockHoverButtons, setDockHoverButtons] = useSaved<boolean>("dockHoverButtons", true);
+  const [caretIndicator, setCaretIndicator] = useSaved<boolean>("caretIndicator", true);
+  const [liveChunking, setLiveChunking] = useSaved<boolean>("liveChunking", true);
+  const [liveTyping, setLiveTyping] = useSaved<boolean>("liveTyping", false);
   const [holdHotkey, setHoldHotkey] = useSaved("holdHotkey", "");
   const [toggleHotkey, setToggleHotkey] = useSaved("toggleHotkey", "");
   const [autoPaste, setAutoPaste] = useSaved("autoPaste", true);
@@ -377,6 +397,18 @@ function App() {
   const [problem, setProblem] = useState("");
   const [slow, setSlow] = useState(false);
   const [engineStatus, setEngineStatus] = useState<EngineStatus>();
+  const [startupStatus, setStartupStatus] = useState<StartupStatus | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateChecked, setUpdateChecked] = useState(false);
+  const [updateSnooze, setUpdateSnooze] = useSaved<{ version: string; until: number } | null>(
+    "updateSnooze",
+    null,
+  );
+  const [targetState, setTargetState] = useState<"editable" | "not_editable" | "unknown" | "">("");
+  const [targetApp, setTargetApp] = useState("");
+  const [livePreview, setLivePreview] = useState("");
   const [permissions, setPermissions] = useState<Permissions | null>(null);
   const [captureTargets, setCaptureTargets] = useState<CaptureTarget[]>([]);
   const [captureTargetId, setCaptureTargetId] = useState("");
@@ -386,9 +418,13 @@ function App() {
   const autoRef = useRef(false);
   const meetingRef = useRef(false);
   const targetAppRef = useRef("");
+  const targetHwndRef = useRef(0);
+  const targetCaretRef = useRef<TargetContext["caretRect"]>(null);
   const copyPromptRef = useRef("");
   copyPromptRef.current = copyPromptText;
   const lockRef = useRef(false);
+  const recordingRef = useRef(false);
+  const startPromiseRef = useRef<Promise<boolean> | null>(null);
   const holdModeRef = useRef<"none" | "hold" | "tap_pending" | "toggle">("none");
   const holdStartRef = useRef(0);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -403,6 +439,7 @@ function App() {
   const captureEndedRef = useRef<() => void>(() => {});
   const dockSyncRef = useRef<() => void>(() => {});
   const dockActionRef = useRef<(action: string) => void>(() => {});
+  const checkUpdatesRef = useRef<(manual: boolean) => void>(() => {});
 
   const meetingPage = page === "Meetings";
   const cloud = isHostedModel(model);
@@ -441,8 +478,26 @@ function App() {
   const load = () =>
     invoke<Hardware>("hardware").then((next) => {
       setHardware(next);
+      if (next?.startup !== undefined) {
+        setStartupStatus(next.startup ?? null);
+      }
       if (!initDefaultsRef.current && next) {
         initDefaultsRef.current = true;
+        // Auto-enable launch at startup on first run of an installed copy (unless user already configured it or OS blocked it).
+        if (
+          next.startup?.supported &&
+          next.startup.installed &&
+          !next.startup.enabled &&
+          !next.startup.blockedByOs &&
+          localStorage.getItem("startupInitialized") === null
+        ) {
+          localStorage.setItem("startupInitialized", "1");
+          invoke<StartupStatus>("set_startup_enabled", { enabled: true })
+            .then((st) => {
+              if (st) setStartupStatus(st);
+            })
+            .catch(() => {});
+        }
         // Initialize sensible platform hotkey & Qwen cleanup defaults once if never configured.
         if (localStorage.getItem("holdHotkey") === null) {
           setHoldHotkey(next.platform === "macos" ? "ctrl+cmd" : "ctrl+win");
@@ -595,14 +650,77 @@ function App() {
         meetingActive: recordingMeeting,
         hotkeyLabel: hotkeyHint,
         message: dockMessage,
+        idleOpacity: dockIdleOpacity,
+        hoverButtons: dockHoverButtons,
+        targetState,
+        targetApp,
+        livePreview,
       },
     }).catch(() => {});
   };
 
+  function checkForUpdates(manual: boolean) {
+    if (checkingUpdate || updateProgress !== null) return;
+    setCheckingUpdate(true);
+    invoke<UpdateInfo | null>("check_for_update")
+      .then((info) => {
+        setUpdateChecked(true);
+        if (info && info.version) {
+          setUpdateInfo(info);
+          if (manual) {
+            setUpdateSnooze(null);
+            notify(`WhisperLM v${info.version} is available`);
+          }
+        } else {
+          setUpdateInfo(null);
+          if (manual) notify("WhisperLM is up to date");
+        }
+      })
+      .catch((e) => {
+        if (manual) setError(String(e));
+      })
+      .finally(() => setCheckingUpdate(false));
+  }
+
+  checkUpdatesRef.current = checkForUpdates;
+
+  function applyUpdate(info: UpdateInfo) {
+    if (updateProgress !== null || recording || !!busy) return;
+    setError("");
+    setUpdateProgress(0);
+    invoke<string>("install_update", { info })
+      .then((status) => {
+        if (status === "relaunching") {
+          notify(`Installing WhisperLM v${info.version}…`);
+        } else {
+          setUpdateProgress(null);
+          notify(status || `Downloaded WhisperLM v${info.version}`);
+        }
+      })
+      .catch((e) => {
+        setUpdateProgress(null);
+        setError(String(e));
+      });
+  }
+
+  const showUpdateBanner =
+    !!updateInfo &&
+    (!updateSnooze ||
+      updateSnooze.version !== updateInfo.version ||
+      Date.now() >= updateSnooze.until);
+
   useEffect(() => {
     load().catch((e) => setError(String(e)));
+    if (chimeEnabled) warmChime();
     const subs = [
       listen<number>("progress", (e) => setProgress(e.payload)),
+      listen<number>("update-progress", (e) =>
+        setUpdateProgress(Math.max(0, Math.min(100, Number(e.payload) || 0))),
+      ),
+      listen("check-updates", () => {
+        go("Settings");
+        checkUpdatesRef.current(true);
+      }),
       listen<number>("level", (e) =>
         setLevel((a) => [...a.slice(1), Math.max(0, Math.min(1, e.payload))]),
       ),
@@ -614,13 +732,28 @@ function App() {
       listen<EngineStatus>("engine-status", (e) => {
         if (e.payload) setEngineStatus(e.payload);
       }),
+      listen<StartupStatus>("startup-changed", (e) => {
+        if (e.payload) setStartupStatus(e.payload);
+      }),
+      listen<{ text?: string }>("live-transcript", (e) => {
+        const txt = (e.payload?.text || "").trim();
+        if (txt) setLivePreview(txt);
+      }),
     ];
     invoke<EngineStatus>("engine_status")
       .then((s) => {
         if (s) setEngineStatus(s);
       })
       .catch(() => {});
+    // Check automatically on every launch and every 6 hours while running in the background.
+    const bootUpdateTimer = setTimeout(() => checkUpdatesRef.current(false), 2500);
+    const periodicUpdateTimer = setInterval(
+      () => checkUpdatesRef.current(false),
+      6 * 3600 * 1000,
+    );
     return () => {
+      clearTimeout(bootUpdateTimer);
+      clearInterval(periodicUpdateTimer);
       subs.forEach((s) => s.then((off) => off()));
     };
   }, []);
@@ -634,7 +767,78 @@ function App() {
 
   useEffect(() => {
     dockSyncRef.current();
-  }, [dockStatus, dockMessage, theme, recordingMeeting, hotkeyHint]);
+  }, [
+    dockStatus,
+    dockMessage,
+    theme,
+    recordingMeeting,
+    hotkeyHint,
+    dockIdleOpacity,
+    dockHoverButtons,
+    targetState,
+    targetApp,
+    livePreview,
+  ]);
+
+  // While dictating into another app, track focus & caret changes live so clicking into a text
+  // box mid-speech immediately flips the bar and caret beacon to pulsing blue.
+  useEffect(() => {
+    if (!recording || recordingMeeting || !autoRef.current) return;
+    let activePoll = true;
+    let inflight = false;
+    const poll = () => {
+      if (!activePoll || inflight) return;
+      inflight = true;
+      invoke<TargetContext | undefined>("inspect_target")
+        .then((ctx) => {
+          if (!activePoll || !ctx) return;
+          setTargetState(ctx.fieldState);
+          if (ctx.appName) {
+            targetAppRef.current = ctx.appName;
+            setTargetApp(ctx.appName);
+          }
+          if (ctx.hwnd) targetHwndRef.current = ctx.hwnd;
+          targetCaretRef.current = ctx.caretRect || null;
+          if (caretIndicator && ctx.fieldState === "editable" && ctx.caretRect) {
+            invoke("caret_indicator", {
+              visible: true,
+              x: ctx.caretRect.x,
+              y: ctx.caretRect.y,
+              height: ctx.caretRect.height,
+              mode: "recording",
+            }).catch(() => {});
+          } else {
+            invoke("caret_indicator", { visible: false }).catch(() => {});
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inflight = false;
+        });
+    };
+    const timer = setInterval(poll, 420);
+    return () => {
+      activePoll = false;
+      clearInterval(timer);
+    };
+  }, [recording, recordingMeeting, caretIndicator]);
+
+  // Hide or transition the pulsing caret beacon whenever dictation moves to processing or idle.
+  useEffect(() => {
+    if (recording && !recordingMeeting) return;
+    if (busy && autoRef.current && caretIndicator && targetCaretRef.current) {
+      const r = targetCaretRef.current;
+      invoke("caret_indicator", {
+        visible: true,
+        x: r.x,
+        y: r.y,
+        height: r.height,
+        mode: "busy",
+      }).catch(() => {});
+    } else {
+      invoke("caret_indicator", { visible: false }).catch(() => {});
+    }
+  }, [recording, recordingMeeting, busy, caretIndicator]);
 
   useEffect(() => {
     if (!hw) return;
@@ -819,10 +1023,49 @@ function App() {
       : await dictationResult(job, staged.seconds);
     const elapsedSec = ((performance.now() - t0) / 1000).toFixed(2);
 
+    const alreadyTyped = (staged.alreadyTyped || "").trim();
     let finalText = rawText;
+    let tailToPaste = rawText;
     let rawSaved: string | undefined;
     const cleanupApi = resolveCleanupPayload();
-    if (cleanupApi && rawText.trim().split(/\s+/).length >= 3) {
+
+    if (alreadyTyped) {
+      // Earlier phrases were already pasted live; polish & paste only the remaining untyped tail.
+      let tail = rawText.trim();
+      if (tail.toLowerCase().startsWith(alreadyTyped.toLowerCase())) {
+        tail = tail.slice(alreadyTyped.length).trim();
+      } else {
+        tail = "";
+      }
+      if (cleanupApi && tail.split(/\s+/).filter(Boolean).length >= 3) {
+        setBusy(
+          cleanupApi.provider === "qwen"
+            ? "Polishing with Qwen 3 4B"
+            : "Polishing transcript",
+        );
+        try {
+          const cleanedTail = await within(
+            invoke<string>("edit_text", {
+              text: tail,
+              summary: false,
+              language,
+              arabicMode,
+              words,
+              cleanupApi,
+            }),
+            10 + tail.split(/\s+/).length / 4,
+            "Clean-up took too long.",
+          );
+          if (cleanedTail && cleanedTail.trim()) {
+            tail = cleanedTail.trim();
+          }
+        } catch {
+          // Keep raw tail if cleanup is unavailable.
+        }
+      }
+      tailToPaste = tail;
+      finalText = tail ? `${alreadyTyped} ${tail}` : alreadyTyped;
+    } else if (cleanupApi && rawText.trim().split(/\s+/).length >= 3) {
       setBusy(
         cleanupApi.provider === "qwen"
           ? "Polishing with Qwen 3 4B"
@@ -843,6 +1086,7 @@ function App() {
         );
         if (cleaned && cleaned.trim() && cleaned.trim() !== rawText.trim()) {
           finalText = cleaned.trim();
+          tailToPaste = finalText;
           rawSaved = rawText.trim();
         }
       } catch {
@@ -886,34 +1130,48 @@ function App() {
 
     setPending(null);
     setElapsed(0);
+    setLivePreview("");
+    setTargetState("");
+    setTargetApp("");
     setQuery("");
     if (note.meeting) {
       setSelectedMeeting(note.id);
       setMeetingTab("transcript");
     }
     await invoke("discard");
+    invoke("caret_indicator", { visible: false }).catch(() => {});
 
     if (autoRef.current && !note.meeting && !cloud) {
       if (autoPaste && !document.hasFocus()) {
-        const res = await invoke<{ status?: string; message?: string } | undefined>(
-          "paste_text",
-          { text: finalText, restoreClipboard },
-        );
-        if (res?.status === "not_pasted") {
-          setDockDoneFlash(false);
-          setCopyPromptText(finalText);
-          notify("Not pasted — click Copy on the bar");
-        } else if (res?.status === "clipboard") {
-          setDockDoneLabel("Copied");
-          setDockDoneFlash(true);
-          notify(
-            res.message ||
-              `Copied — press ${mac ? "Command" : "Ctrl"} + V to paste`,
-          );
-        } else {
+        if (alreadyTyped && !tailToPaste) {
           setDockDoneLabel("Done");
           setDockDoneFlash(true);
-          notify(`Pasted in ${elapsedSec}s`);
+          notify(`Typed in ${elapsedSec}s`);
+        } else {
+          const res = await invoke<{ status?: string; message?: string } | undefined>(
+            "paste_text",
+            {
+              text: tailToPaste,
+              restoreClipboard,
+              targetHwnd: targetHwndRef.current || null,
+            },
+          );
+          if (res?.status === "not_pasted") {
+            setDockDoneFlash(false);
+            setCopyPromptText(tailToPaste || finalText);
+            notify("Not pasted — click Copy on the bar");
+          } else if (res?.status === "clipboard") {
+            setDockDoneLabel("Copied");
+            setDockDoneFlash(true);
+            notify(
+              res.message ||
+                `Copied — press ${mac ? "Command" : "Ctrl"} + V to paste`,
+            );
+          } else {
+            setDockDoneLabel("Done");
+            setDockDoneFlash(true);
+            notify(`Pasted in ${elapsedSec}s`);
+          }
         }
       } else {
         copy(finalText);
@@ -928,6 +1186,8 @@ function App() {
       setDockDoneLabel("Done");
       setDockDoneFlash(true);
     }
+    targetHwndRef.current = 0;
+    targetCaretRef.current = null;
     autoRef.current = false;
   }
 
@@ -937,7 +1197,17 @@ function App() {
       tapTimerRef.current = null;
     }
     holdModeRef.current = "none";
+    recordingRef.current = false;
+    const inflightStart = startPromiseRef.current;
     run("Finishing recording", async () => {
+      if (inflightStart) {
+        const startedOk = await inflightStart;
+        if (!startedOk) {
+          setRecording(false);
+          setRecordingMeeting(false);
+          return;
+        }
+      }
       setRecording(false);
       setRecordingMeeting(false);
       const raw = await invoke<StagedInfo | number>("finish");
@@ -962,44 +1232,127 @@ function App() {
       notify("Select or download a transcription model first");
       return;
     }
-    run("Opening microphone", async () => {
-      autoRef.current = global && !asMeeting;
-      meetingRef.current = asMeeting;
-      holdModeRef.current = mode;
-      holdStartRef.current = Date.now();
-      targetAppRef.current = "";
-      if (global && !asMeeting) {
-        targetAppRef.current =
-          (await invoke<string>("foreground_app").catch(() => "")) || "";
+    if (lockRef.current || startPromiseRef.current || recordingRef.current) return;
+    setError("");
+    setProblem("");
+    autoRef.current = global && !asMeeting;
+    meetingRef.current = asMeeting;
+    holdModeRef.current = mode;
+    holdStartRef.current = Date.now();
+    targetAppRef.current = "";
+    targetHwndRef.current = 0;
+    targetCaretRef.current = null;
+    setTargetApp("");
+    setTargetState("");
+    setLivePreview("");
+    setCopyPromptText("");
+    setLevel(Array(42).fill(0));
+    setElapsed(0);
+    if (!global && asMeeting) {
+      navigate("Meetings");
+    }
+
+    // Immediate visual & audio responsiveness (<15 ms) — no sluggish "Opening microphone" spinner flash.
+    if (chimeEnabled) playChime("start");
+    recordingRef.current = true;
+    setRecordingMeeting(asMeeting);
+    setRecording(true);
+
+    const job = (async (): Promise<boolean> => {
+      try {
+        let lockedHwnd = 0;
+        if (global && !asMeeting) {
+          const ctx = await invoke<TargetContext | undefined>("inspect_target").catch(
+            () => undefined,
+          );
+          if (ctx) {
+            targetAppRef.current = ctx.appName || "";
+            setTargetApp(ctx.appName || "");
+            setTargetState(ctx.fieldState || "");
+            lockedHwnd = ctx.hwnd || 0;
+            targetHwndRef.current = lockedHwnd;
+            targetCaretRef.current = ctx.caretRect || null;
+            if (caretIndicator && ctx.fieldState === "editable" && ctx.caretRect) {
+              invoke("caret_indicator", {
+                visible: true,
+                x: ctx.caretRect.x,
+                y: ctx.caretRect.y,
+                height: ctx.caretRect.height,
+                mode: "recording",
+              }).catch(() => {});
+            }
+          } else {
+            const fallbackApp =
+              (await invoke<string>("foreground_app").catch(() => "")) || "";
+            targetAppRef.current = fallbackApp;
+            setTargetApp(fallbackApp);
+          }
+        }
+        const chosenTarget =
+          asMeeting && recordScreen
+            ? captureTargets.find((t) => t.id === captureTargetId) ||
+              captureTargets[0] ||
+              null
+            : null;
+        const enableLive = !asMeeting && !cloud && liveChunking;
+        await invoke("start", {
+          deviceName: inputDevice || null,
+          includeSystem: asMeeting && captureSystemAudio,
+          recordScreen: asMeeting && recordScreen && canFilm,
+          screenTarget: chosenTarget,
+          muteBackground: !mac && !linux && muteBackground && !asMeeting,
+          muteDelayMs: chimeEnabled ? 140 : 0,
+          liveConfig: enableLive
+            ? {
+                model,
+                language,
+                arabicMode,
+                words,
+                liveTyping:
+                  !mac && !linux && liveTyping && autoPaste && global && !document.hasFocus(),
+                restoreClipboard,
+                targetHwnd: lockedHwnd,
+              }
+            : null,
+        });
+        return true;
+      } catch (e) {
+        const reason = (e instanceof Error ? e.message : String(e)).trim();
+        recordingRef.current = false;
+        setRecording(false);
+        setRecordingMeeting(false);
+        setTargetState("");
+        setTargetApp("");
+        setLivePreview("");
+        invoke("caret_indicator", { visible: false }).catch(() => {});
+        const silent = /no speech|didn't hear|no audio/i.test(reason);
+        setError(
+          silent || reason.startsWith("Allow the")
+            ? reason
+            : `Something went wrong. ${reason}`,
+        );
+        setProblem(
+          silent
+            ? "Didn't hear anything"
+            : reason.startsWith("Allow the microphone")
+              ? "Allow the microphone"
+              : "Something went wrong",
+        );
+        setDockDoneFlash(false);
+        if (chimeEnabled) playChime("error");
+        return false;
       }
-      if (!global) {
-        if (asMeeting) navigate("Meetings");
+    })();
+    startPromiseRef.current = job;
+    job.finally(() => {
+      if (startPromiseRef.current === job) {
+        startPromiseRef.current = null;
       }
-      const chosenTarget =
-        asMeeting && recordScreen
-          ? captureTargets.find((t) => t.id === captureTargetId) ||
-            captureTargets[0] ||
-            null
-          : null;
-      await invoke("start", {
-        deviceName: inputDevice || null,
-        includeSystem: asMeeting && captureSystemAudio,
-        recordScreen: asMeeting && recordScreen && canFilm,
-        screenTarget: chosenTarget,
-        muteBackground: !mac && !linux && muteBackground && !asMeeting,
-        muteDelayMs: chimeEnabled ? 140 : 0,
-      });
-      if (chimeEnabled) playChime("start");
-      setCopyPromptText("");
-      setLevel(Array(42).fill(0));
-      setElapsed(0);
-      setRecordingMeeting(asMeeting);
-      setRecording(true);
-    }, true);
+    });
   }
 
   function toggle(global = false, asMeeting = false) {
-    if (recording) {
+    if (recording || recordingRef.current) {
       finishCapture();
     } else {
       startCapture(global, asMeeting || (!global && meetingPage), "toggle");
@@ -1010,7 +1363,16 @@ function App() {
 
   function dropCapture() {
     holdModeRef.current = "none";
+    recordingRef.current = false;
+    invoke("caret_indicator", { visible: false }).catch(() => {});
+    setTargetState("");
+    setTargetApp("");
+    setLivePreview("");
+    const inflightStart = startPromiseRef.current;
     run("Cancelling short tap", async () => {
+      if (inflightStart) {
+        await inflightStart;
+      }
       setRecording(false);
       setRecordingMeeting(false);
       await invoke("finish").catch(() => {});
@@ -1329,6 +1691,49 @@ function App() {
                 <span>{activeModelLabel}</span>
               </button>
             </div>
+          )}
+
+          {showUpdateBanner && updateInfo && (
+            <section className="card-row update-banner" role="status">
+              <div>
+                <div className="model-head">
+                  <Download />
+                  <strong>WhisperLM v{updateInfo.version} is available</strong>
+                  {updateInfo.sizeBytes > 0 && (
+                    <code className="badge">{mb(updateInfo.sizeBytes)}</code>
+                  )}
+                </div>
+                <p>
+                  {updateInfo.canAutoInstall
+                    ? "Downloads, upgrades cleanly in place, keeps your models and history, and relaunches automatically."
+                    : "Downloads the latest package from GitHub Releases so you can upgrade while keeping all your data."}
+                </p>
+              </div>
+              <div className="actions">
+                <button
+                  className="primary small-btn"
+                  disabled={active || updateProgress !== null}
+                  onClick={() => applyUpdate(updateInfo)}
+                >
+                  <Download />
+                  {updateProgress !== null
+                    ? `Updating ${updateProgress}%`
+                    : "Update now"}
+                </button>
+                <button
+                  className="small-btn"
+                  disabled={updateProgress !== null}
+                  onClick={() =>
+                    setUpdateSnooze({
+                      version: updateInfo.version,
+                      until: Date.now() + 24 * 3600 * 1000,
+                    })
+                  }
+                >
+                  Later
+                </button>
+              </div>
+            </section>
           )}
 
           {error && (
@@ -1980,6 +2385,140 @@ function App() {
                 </div>
               </section>
 
+              {/* ---- Prominent Launch at Startup Card ---- */}
+              {startupStatus?.supported && (
+                <section
+                  className={
+                    "card-row startup-card " +
+                    (startupStatus.enabled
+                      ? "startup-on"
+                      : startupStatus.blockedByOs
+                        ? "startup-blocked"
+                        : "startup-off")
+                  }
+                >
+                  <div>
+                    <div className="model-head">
+                      <Power />
+                      <strong>Launch with computer</strong>
+                      <span
+                        className={
+                          "status-pill " +
+                          (startupStatus.enabled
+                            ? "pill-good"
+                            : startupStatus.blockedByOs
+                              ? "pill-bad"
+                              : "pill-warn")
+                        }
+                      >
+                        {startupStatus.enabled
+                          ? "On · Starts in background"
+                          : startupStatus.blockedByOs
+                            ? "Blocked in Windows Startup Apps"
+                            : "Off · Not starting automatically"}
+                      </span>
+                    </div>
+                    <p>{startupStatus.detail}</p>
+                  </div>
+                  <div className="actions">
+                    {startupStatus.blockedByOs && !mac && !linux && (
+                      <button
+                        className="small-btn"
+                        onClick={() =>
+                          invoke("open_startup_settings").catch(() => {})
+                        }
+                      >
+                        Windows Startup Apps
+                      </button>
+                    )}
+                    <button
+                      className={startupStatus.enabled ? "" : "primary"}
+                      disabled={active}
+                      onClick={() => {
+                        localStorage.setItem("startupInitialized", "1");
+                        const next = !startupStatus.enabled;
+                        invoke<StartupStatus>("set_startup_enabled", {
+                          enabled: next,
+                        })
+                          .then((st) => {
+                            if (st) setStartupStatus(st);
+                            notify(
+                              next
+                                ? "WhisperLM will start silently when your computer starts"
+                                : "Automatic startup turned off",
+                            );
+                          })
+                          .catch((e) => setError(String(e)));
+                      }}
+                    >
+                      {startupStatus.enabled ? "Turn off" : "Turn on"}
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              {/* ---- In-App Updates Card ---- */}
+              <section
+                className={
+                  "card-row update-card " + (updateInfo ? "selected" : "")
+                }
+              >
+                <div>
+                  <div className="model-head">
+                    <RefreshCw />
+                    <strong>Updates</strong>
+                    <code className="badge">v{hw.version || "0.3.0"}</code>
+                    {updateInfo ? (
+                      <span className="status-pill pill-good">
+                        v{updateInfo.version} available
+                      </span>
+                    ) : updateChecked ? (
+                      <span className="status-pill pill-good">Up to date</span>
+                    ) : null}
+                  </div>
+                  <p>
+                    {updateInfo
+                      ? `WhisperLM v${updateInfo.version} is ready to install while keeping your models, dictionary, and history intact.`
+                      : "Checks automatically on every launch and periodically in the background."}
+                  </p>
+                </div>
+                <div className="actions">
+                  {updateInfo ? (
+                    <>
+                      <button
+                        className="primary"
+                        disabled={active || updateProgress !== null}
+                        onClick={() => applyUpdate(updateInfo)}
+                      >
+                        <Download />
+                        {updateProgress !== null
+                          ? `Updating ${updateProgress}%`
+                          : `Update to v${updateInfo.version}`}
+                      </button>
+                      <button
+                        className="small-btn"
+                        disabled={updateProgress !== null}
+                        onClick={() =>
+                          invoke("open_release_page", {
+                            url: updateInfo.htmlUrl,
+                          }).catch(() => {})
+                        }
+                      >
+                        Release notes
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      disabled={checkingUpdate || active}
+                      onClick={() => checkForUpdates(true)}
+                    >
+                      <RefreshCw />
+                      {checkingUpdate ? "Checking…" : "Check for updates"}
+                    </button>
+                  )}
+                </div>
+              </section>
+
               {mac && permissions && <MacPermissions state={permissions} />}
 
               {/* ---- Local Vulkan GPU Models (when installed on Windows) ---- */}
@@ -2622,15 +3161,16 @@ function App() {
 
               {/* ---- Floating Dock, Hotkeys & Audio ---- */}
               <h2>
-                <PanelBottom /> Floating Dock, Hotkeys & Audio
+                <PanelBottom /> Floating Bar, Background & Hotkeys
               </h2>
               <section className="card-stack">
                 <div className="row">
                   <div>
-                    <strong>Floating activation dock</strong>
+                    <strong>Floating activation bar</strong>
                     <p>
-                      Always-on-top capsule for instant dictation & meeting
-                      recording from any app. Right-click the dock to flip edges.
+                      Works in the background from the system tray even when
+                      hidden, or fade its resting opacity all the way to 0% so
+                      it stays invisible until you dictate.
                     </p>
                   </div>
                   <div className="actions">
@@ -2638,7 +3178,7 @@ function App() {
                       [
                         ["bottom", "Bottom"],
                         ["right", "Right edge"],
-                        ["off", "Hidden"],
+                        ["off", "Hidden (background)"],
                       ] as const
                     ).map(([pos, label]) => (
                       <button
@@ -2652,6 +3192,42 @@ function App() {
                     ))}
                   </div>
                 </div>
+
+                {dockPos !== "off" && (
+                  <div className="dock-tuning">
+                    <div className="opacity-row">
+                      <label htmlFor="dock-opacity">
+                        <strong>Resting bar opacity</strong>
+                        <small>
+                          {dockIdleOpacity === 0
+                            ? "0% — invisible & click-through until you dictate"
+                            : `${dockIdleOpacity}%`}
+                        </small>
+                      </label>
+                      <input
+                        id="dock-opacity"
+                        className="opacity-slider"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        aria-label="Resting bar opacity"
+                        value={dockIdleOpacity}
+                        onChange={(e) =>
+                          setDockIdleOpacity(Number(e.target.value))
+                        }
+                      />
+                    </div>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={dockHoverButtons}
+                        onChange={() => setDockHoverButtons(!dockHoverButtons)}
+                      />
+                      Show Mic & Record buttons on hover
+                    </label>
+                  </div>
+                )}
 
                 <div className="field-grid">
                   <div className="field-group">
@@ -2759,6 +3335,36 @@ function App() {
                       Mute background sound while dictating
                     </label>
                   )}
+                  {!mac && !linux && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={caretIndicator}
+                        onChange={() => setCaretIndicator(!caretIndicator)}
+                      />
+                      Show pulsing blue indicator near text cursor
+                    </label>
+                  )}
+                  {!cloud && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={liveChunking}
+                        onChange={() => setLiveChunking(!liveChunking)}
+                      />
+                      Pre-transcribe phrases while speaking (faster finish on GPU)
+                    </label>
+                  )}
+                  {!mac && !linux && !cloud && liveChunking && autoPaste && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={liveTyping}
+                        onChange={() => setLiveTyping(!liveTyping)}
+                      />
+                      Type finished phrases into field as you pause (beta)
+                    </label>
+                  )}
                 </div>
               </section>
 
@@ -2846,18 +3452,39 @@ function App() {
             <>
               <section className="studio">
                 <AudioLines />
-                <h2>WhisperLM</h2>
+                <h2>WhisperLM v{hw?.version || "0.3.0"}</h2>
                 <p>
                   Fast local-first dictation and meeting notes for Windows,
                   macOS and Linux. Built with Rust, Tauri, whisper.cpp, Vulkan GPU
                   acceleration, and bring-your-own AI APIs.
                 </p>
                 <div className="actions">
+                  {updateInfo ? (
+                    <button
+                      className="primary small-btn"
+                      disabled={active || updateProgress !== null}
+                      onClick={() => applyUpdate(updateInfo)}
+                    >
+                      <Download />
+                      {updateProgress !== null
+                        ? `Updating ${updateProgress}%`
+                        : `Update to v${updateInfo.version}`}
+                    </button>
+                  ) : (
+                    <button
+                      className="small-btn"
+                      disabled={checkingUpdate || active}
+                      onClick={() => checkForUpdates(true)}
+                    >
+                      <RefreshCw />
+                      {checkingUpdate ? "Checking…" : "Check for updates"}
+                    </button>
+                  )}
                   <button
                     className="small-btn"
-                    onClick={() => invoke("quit_preview").catch(() => {})}
+                    onClick={() => invoke("quit_app").catch(() => {})}
                   >
-                    <Power /> Quit WhisperLM Preview
+                    <Power /> Quit WhisperLM
                   </button>
                 </div>
               </section>

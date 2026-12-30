@@ -10,6 +10,11 @@ export type DockStatePayload = {
   meetingActive?: boolean;
   hotkeyLabel?: string;
   message?: string;
+  idleOpacity?: number;
+  hoverButtons?: boolean;
+  targetState?: "editable" | "not_editable" | "unknown" | "";
+  targetApp?: string;
+  livePreview?: string;
 };
 
 export const dockAction = (action: string) => invoke("dock_action", { action });
@@ -61,7 +66,13 @@ export function Dock() {
     meetingActive: false,
     hotkeyLabel: "Ctrl + Win",
     message: "",
+    idleOpacity: 100,
+    hoverButtons: true,
+    targetState: "",
+    targetApp: "",
+    livePreview: "",
   });
+  const [liveCaption, setLiveCaption] = useState("");
   const [hovered, setHovered] = useState(false);
   const [hoverPart, setHoverPart] = useState<"mic" | "rec">("mic");
   const [bars, setBars] = useState<number[]>(() => BAR_WEIGHTS.map(() => 0));
@@ -109,6 +120,10 @@ export function Dock() {
         const v = Math.max(0, Math.min(1, Number(e.payload) || 0));
         levelTargetRef.current = Math.max(levelTargetRef.current * 0.4, v);
       }),
+      listen<{ text?: string }>("live-transcript", (e) => {
+        const txt = (e.payload?.text || "").trim();
+        if (txt) setLiveCaption(txt);
+      }),
     ];
     Promise.all(subs).then(() => dockAction("ready"));
     return () => {
@@ -116,14 +131,23 @@ export function Dock() {
     };
   }, []);
 
-  // Collapse hover immediately whenever leaving idle state.
   useEffect(() => {
-    if (!isIdle && hovered) {
+    if (!isListening && !isBusy) {
+      setLiveCaption("");
+    }
+  }, [isListening, isBusy]);
+
+  const idleOpacity = Math.max(0, Math.min(100, state.idleOpacity ?? 100));
+  const hoverButtons = state.hoverButtons ?? true;
+
+  // Collapse hover immediately whenever leaving idle state or when hover buttons are disabled.
+  useEffect(() => {
+    if ((!isIdle || !hoverButtons) && hovered) {
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
       setHovered(false);
       invoke("dock_hover", { hovered: false }).catch(() => {});
     }
-  }, [isIdle, hovered]);
+  }, [isIdle, hoverButtons, hovered]);
 
   // Smooth 60 fps audio envelope for the 11 voice bars (matches FlowPillWidget._on_anim_tick).
   useEffect(() => {
@@ -184,7 +208,7 @@ export function Dock() {
   };
 
   const scheduleHover = (next: boolean) => {
-    if (!isIdle || dragRef.current?.dragging) return;
+    if (!isIdle || !hoverButtons || dragRef.current?.dragging) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(
       () => {
@@ -283,7 +307,24 @@ export function Dock() {
       : "Dictate";
   const tipBold = hoverPart === "rec" ? "" : state.hotkeyLabel || "";
 
-  const showHover = isIdle && hovered;
+  const showHover = isIdle && hoverButtons && hovered;
+  const idleGhost = isIdle && idleOpacity === 0 && !hoverButtons;
+  const dictationActive = (isListening || isBusy) && !state.meetingActive;
+  const targetNotEditable = dictationActive && state.targetState === "not_editable";
+  const targetReady = dictationActive && !targetNotEditable;
+  const previewText = (state.livePreview || liveCaption || "").trim();
+  const shortPreview =
+    previewText.length > 42 ? `…${previewText.slice(-41).trimStart()}` : previewText;
+
+  const liveBadgeText = targetNotEditable
+    ? "No text field · will copy"
+    : shortPreview
+      ? shortPreview
+      : isListening && state.targetApp
+        ? `Typing in ${state.targetApp}`
+        : isListening && state.targetState === "editable"
+          ? "Typing at cursor"
+          : "";
 
   return (
     <div
@@ -295,6 +336,19 @@ export function Dock() {
         onMouseEnter={() => scheduleHover(true)}
         onMouseLeave={() => scheduleHover(false)}
       >
+        {/* Live target-field confidence & streaming phrase badge above/beside the active capsule */}
+        {dictationActive && liveBadgeText && (
+          <div
+            className={`pill-live-badge ${targetNotEditable ? "warn" : "ready"}`}
+            role="status"
+          >
+            <span className="pill-live-dot" aria-hidden="true" />
+            <span className="pill-live-text" dir="auto">
+              {liveBadgeText}
+            </span>
+          </div>
+        )}
+
         {/* Tooltip pill shown above (bottom dock) or left (right dock) on hover */}
         {showHover && (
           <div
@@ -307,40 +361,43 @@ export function Dock() {
         )}
 
         {/* Hover expanded controls: Mic capsule + Record circle */}
-        <div className={`pill-hover-group ${showHover ? "show" : ""}`}>
-          <button
-            type="button"
-            className="pill-shell pill-mic-btn"
-            aria-label={tipBold ? `Dictate (${tipBold})` : "Dictate"}
-            onMouseEnter={() => setHoverPart("mic")}
-            onPointerDown={(e) => onPointerDown(e, "mic")}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-          >
-            <MicGlyph />
-          </button>
-          <button
-            type="button"
-            className={`pill-shell pill-rec-btn ${state.meetingActive ? "live" : ""}`}
-            aria-label={state.meetingActive ? "Stop recording" : "Record meeting"}
-            onMouseEnter={() => setHoverPart("rec")}
-            onPointerDown={(e) => onPointerDown(e, "rec")}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-          >
-            <RecordGlyph live={!!state.meetingActive} />
-          </button>
-        </div>
+        {hoverButtons && (
+          <div className={`pill-hover-group ${showHover ? "show" : ""}`}>
+            <button
+              type="button"
+              className="pill-shell pill-mic-btn"
+              aria-label={tipBold ? `Dictate (${tipBold})` : "Dictate"}
+              onMouseEnter={() => setHoverPart("mic")}
+              onPointerDown={(e) => onPointerDown(e, "mic")}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+            >
+              <MicGlyph />
+            </button>
+            <button
+              type="button"
+              className={`pill-shell pill-rec-btn ${state.meetingActive ? "live" : ""}`}
+              aria-label={state.meetingActive ? "Stop recording" : "Record meeting"}
+              onMouseEnter={() => setHoverPart("rec")}
+              onPointerDown={(e) => onPointerDown(e, "rec")}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+            >
+              <RecordGlyph live={!!state.meetingActive} />
+            </button>
+          </div>
+        )}
 
         {/* Main morphing capsule: tiny idle outline -> active voice bars -> processing spinner -> status text */}
         <div
-          className={`pill-hit-pad ${showHover ? "hidden" : ""}`}
+          className={`pill-hit-pad ${showHover ? "hidden" : ""} ${idleGhost ? "ghost" : ""}`}
           onPointerDown={(e) => onPointerDown(e, "pill")}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
         >
           <div
-            className={`pill-shell pill-capsule state-${status} ${isText ? "text-mode" : ""} ${isCopyPrompt ? "prompt-mode" : ""}`}
+            className={`pill-shell pill-capsule state-${status} ${isText ? "text-mode" : ""} ${isCopyPrompt ? "prompt-mode" : ""} ${targetReady ? "target-ready" : ""} ${targetNotEditable ? "target-none" : ""}`}
+            style={isIdle ? { opacity: idleOpacity / 100 } : undefined}
             role={isCopyPrompt ? "status" : "button"}
             aria-label={
               isListening
